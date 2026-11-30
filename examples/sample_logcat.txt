@@ -1,0 +1,19 @@
+11-30 10:00:00.100  1000  1000 I ActivityManager: Start proc com.demo.media for activity
+11-30 10:00:00.300  2100  2100 D MediaCenter: onCreate search box ready
+11-30 10:00:01.200  2100  2100 E AndroidRuntime: FATAL EXCEPTION: main
+11-30 10:00:01.201  2100  2100 E AndroidRuntime: Process: com.demo.media, PID: 2100
+11-30 10:00:01.202  2100  2100 E AndroidRuntime: java.lang.NullPointerException: Attempt to invoke virtual method 'void android.widget.EditText.setText(java.lang.CharSequence)' on a null object reference
+11-30 10:00:01.203  2100  2100 E AndroidRuntime: 	at com.demo.media.SearchActivity.onCreate(SearchActivity.java:42)
+11-30 10:00:01.204  2100  2100 E AndroidRuntime: 	at android.app.Activity.performCreate(Activity.java:8000)
+11-30 10:00:01.205  2100  2100 E AndroidRuntime: 	at android.app.Instrumentation.callActivityOnCreate(Instrumentation.java:1300)
+11-30 10:00:03.000  1000  1000 W ActivityManager: Force finishing activity com.demo.media/.SearchActivity
+11-30 10:00:05.000  1000  1000 E ActivityManager: ANR in com.demo.nav
+11-30 10:00:05.001  1000  1000 I ActivityManager: Reason: Input dispatching timed out (Waiting to send non-key event because the touched window has not finished processing certain input events that were delivered to it over 500.0ms ago.)
+11-30 10:00:05.002  1000  1000 I ActivityManager: CPU usage from 0ms to 5000ms later: 98% TOTAL: 60% user + 30% kernel
+11-30 10:00:09.000  3000  3000 F DEBUG   : Fatal signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x0 in tid 3000 (RenderThread)
+11-30 10:00:09.001  3000  3000 F DEBUG   : pid: 3000, tid: 3000, name: RenderThread  >>> com.demo.game <<<
+11-30 10:00:12.000  4000  4000 E AndroidRuntime: java.lang.OutOfMemoryError: Failed to allocate a 1048576 byte allocation with 524288 free bytes
+11-30 10:00:15.000  1000  1000 I ActivityManager: Process com.demo.media (pid 2100) has died
+11-30 10:00:16.000  1000  1000 I lowmemorykiller: Kill 'com.demo.background' (4500), uid 10088, oom_score_adj 900 to free 120000kB
+11-30 10:00:18.000  2200  2200 I VehicleCenter: memory management screen opened
+11-30 10:00:19.000  2200  2200 D VehicleCenter: storage space query ok

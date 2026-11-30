@@ -33,6 +33,7 @@ from .panels.report_panel import ReportPanel
 from .panels.knowledge_panel import KnowledgePanel
 from .panels.can_monitor_panel import CANMonitorPanel
 from .panels.monkey_panel import MonkeyPanel
+from .panels.logcat_panel import LogcatPanel
 from .widgets.execution_view import ExecutionView
 
 
@@ -166,6 +167,8 @@ class MainWindow(QMainWindow):
         self._tabs.addTab(self._can_monitor_panel, "🔌 CAN 监控")
         self._monkey_panel = MonkeyPanel()
         self._tabs.addTab(self._monkey_panel, "🐒 Monkey 测试")
+        self._logcat_panel = LogcatPanel(ai_client=self._ai.client)
+        self._tabs.addTab(self._logcat_panel, "📜 Logcat 日志")
 
         splitter.addWidget(self._tabs)
         splitter.setStretchFactor(0, 0)
@@ -735,16 +738,20 @@ class MainWindow(QMainWindow):
         self._open_adb_screen(device)
 
     def _on_panel_device_connected(self, device_id: str):
-        """设备连接成功后：注入 Monkey 面板，不自动打开投屏"""
+        """设备连接成功后：注入 Monkey / Logcat 面板，不自动打开投屏"""
         device = self._device_mgr.get_device(device_id)
         if isinstance(device, ADBDevice):
             self._monkey_panel.set_adb_device(device)
+            self._logcat_panel.set_adb_device(device)
 
     def _on_panel_device_disconnected(self, device_id: str):
         """设备断开后清理"""
         current = getattr(self._monkey_panel, "_adb_device", None)
         if current is not None and current.device_id == device_id:
             self._monkey_panel.set_adb_device(None)
+        current = getattr(self._logcat_panel, "_adb_device", None)
+        if current is not None and current.device_id == device_id:
+            self._logcat_panel.set_adb_device(None)
 
     def _find_adb_device(self):
         """查找第一个已连接的 ADB 设备"""
