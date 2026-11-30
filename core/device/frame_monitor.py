@@ -307,6 +307,19 @@ class FrameMonitor:
             time.sleep(max(0.05, self._interval - elapsed))
         self._running = False
 
+    def _push_sample(self, sample: FrameSample):
+        """将一条采样写入环形缓冲并累计统计（加锁，供各测量路径复用）"""
+        with self._lock:
+            sample.seq = self._seq
+            self._seq += 1
+            self._samples.append(sample)
+            self._total_frames += sample.frames
+            self._total_janky += sample.janky
+            for k, v in sample.causes.items():
+                self._total_causes[k] = self._total_causes.get(k, 0) + v
+            if sample.dropped:
+                self._drop_count += 1
+
     def _ingest(self, stats: FrameStats):
         with self._lock:
             if self._prev is None:
@@ -327,16 +340,9 @@ class FrameMonitor:
                 interval = self._interval
             sample = make_sample(self._prev, stats, interval, self._seq,
                                  self.jank_threshold, self.min_fps)
-            self._seq += 1
-            self._samples.append(sample)
             self._prev = stats
             self._last = stats
-            self._total_frames += sample.frames
-            self._total_janky += sample.janky
-            for k, v in sample.causes.items():
-                self._total_causes[k] = self._total_causes.get(k, 0) + v
-            if sample.dropped:
-                self._drop_count += 1
+        self._push_sample(sample)
 
     def stop(self):
         self._running = False

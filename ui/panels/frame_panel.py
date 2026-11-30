@@ -5,7 +5,7 @@
 绘制 FPS 趋势曲线，支持阈值判定、过滤与 CSV 导出。
 
 布局：
-- 顶部：目标应用 + 采样间隔 + 开始/停止/重置/导出
+- 顶部：测量路径(gfxinfo/SurfaceFlinger) + 目标应用/图层 + 采样间隔 + 开始/停止/重置/导出
 - 阈值行：掉帧率阈值 / 最低 FPS / 仅看掉帧
 - 指标卡片：实时 FPS / 平均 FPS / 累计帧数 / 掉帧率 / 掉帧次数
 - FPS 趋势曲线 + 采样明细日志
@@ -25,6 +25,7 @@ from PyQt6.QtGui import QFont, QColor, QPainter, QPen
 from loguru import logger
 
 from core.device.frame_monitor import FrameMonitor, FrameSample, cause_summary, CAUSE_INFO
+from core.device.surface_flinger import SurfaceMonitor, app_layers
 from ui.styles.theme import Tokens as T
 
 
@@ -40,6 +41,22 @@ class _PackageLoader(QThread):
             self.loaded.emit(self._device.list_packages())
         except Exception as e:
             logger.debug(f"加载应用列表失败: {e}")
+            self.loaded.emit([])
+
+
+class _LayerLoader(QThread):
+    loaded = pyqtSignal(list)
+
+    def __init__(self, device, parent=None):
+        super().__init__(parent)
+        self._device = device
+
+    def run(self):
+        try:
+            ok, out = self._device.shell("dumpsys SurfaceFlinger --list", timeout=10.0)
+            self.loaded.emit(app_layers(out) if ok else [])
+        except Exception as e:
+            logger.debug(f"加载图层列表失败: {e}")
             self.loaded.emit([])
 
 
@@ -135,7 +152,7 @@ class FramePanel(QWidget):
         if was_running:
             self._stop()
         self._adb_device = device
-        self._monitor = FrameMonitor(device)
+        self._monitor = self._make_monitor(device)
         self._samples.clear()
         self._last_seq = -1
         self._log_view.clear()
@@ -146,7 +163,7 @@ class FramePanel(QWidget):
                 f"color: {T.SUCCESS}; font-weight: bold; background: transparent;")
             self._start_btn.setEnabled(True)
             self._reset_btn.setEnabled(True)
-            self._refresh_packages()
+            self._refresh_targets()
         else:
             self._device_label.setText("未连接")
             self._device_label.setStyleSheet(
@@ -154,20 +171,45 @@ class FramePanel(QWidget):
             self._start_btn.setEnabled(False)
             self._reset_btn.setEnabled(False)
 
-    def _refresh_packages(self):
+    def _make_monitor(self, device):
+        if self._source_combo.currentData() == "surface":
+            return SurfaceMonitor(device)
+        return FrameMonitor(device)
+
+    def _on_source_changed(self):
+        if self._monitor and self._monitor.running:
+            self._stop()
+        surface = self._source_combo.currentData() == "surface"
+        self._target_label.setText("目标图层:" if surface else "目标应用:")
+        self._app_combo.setToolTip(
+            "SurfaceFlinger 图层名，如 SurfaceView[com.pkg/com.Activity]#0；"
+            "留空自动匹配前台应用主图层" if surface else "应用包名；留空监控当前前台应用")
+        self._monitor = self._make_monitor(self._adb_device)
+        self._samples.clear()
+        self._last_seq = -1
+        self._log_view.clear()
+        self._trend.set_data([], self._min_fps_spin.value())
+        self._update_stats()
+        self._refresh_targets()
+
+    def _refresh_targets(self):
         if not self._adb_device or (self._loader and self._loader.isRunning()):
             return
-        self._loader = _PackageLoader(self._adb_device, self)
-        self._loader.loaded.connect(self._on_packages_loaded)
+        if self._source_combo.currentData() == "surface":
+            self._loader = _LayerLoader(self._adb_device, self)
+        else:
+            self._loader = _PackageLoader(self._adb_device, self)
+        self._loader.loaded.connect(self._on_targets_loaded)
         self._loader.start()
 
-    def _on_packages_loaded(self, packages: list):
+    def _on_targets_loaded(self, items: list):
+        surface = self._source_combo.currentData() == "surface"
         current = self._app_combo.currentText()
         self._app_combo.blockSignals(True)
         self._app_combo.clear()
-        self._app_combo.addItem("当前前台应用", "")
-        for pkg in packages:
-            self._app_combo.addItem(pkg, pkg)
+        self._app_combo.addItem("自动（前台应用图层）" if surface else "当前前台应用", "")
+        for it in items:
+            self._app_combo.addItem(it, it)
         idx = self._app_combo.findText(current)
         if idx >= 0:
             self._app_combo.setCurrentIndex(idx)
@@ -189,44 +231,59 @@ class FramePanel(QWidget):
         # 顶部控制栏
         top = QHBoxLayout()
         top.setSpacing(8)
-        top.addWidget(QLabel("目标应用:"))
+        top.addWidget(QLabel("测量路径:"))
+        self._source_combo = QComboBox()
+        self._source_combo.addItem("应用 UI 渲染 (gfxinfo)", "gfxinfo")
+        self._source_combo.addItem("独立渲染层 (SurfaceFlinger)", "surface")
+        self._source_combo.setToolTip(
+            "gfxinfo：应用 View 体系渲染；SurfaceFlinger：视频/游戏等 SurfaceView 独立送显层")
+        self._source_combo.currentIndexChanged.connect(self._on_source_changed)
+        top.addWidget(self._source_combo)
+        self._target_label = QLabel("目标应用:")
+        top.addWidget(self._target_label)
         self._app_combo = QComboBox()
         self._app_combo.setEditable(True)
         self._app_combo.setMinimumWidth(220)
         self._app_combo.addItem("当前前台应用", "")
         top.addWidget(self._app_combo, 1)
         self._refresh_btn = QPushButton("刷新")
-        self._refresh_btn.clicked.connect(self._refresh_packages)
+        self._refresh_btn.clicked.connect(self._refresh_targets)
         top.addWidget(self._refresh_btn)
         self._device_label = QLabel("未连接")
         self._device_label.setStyleSheet(f"color: {T.TEXT_TERTIARY};")
         top.addWidget(self._device_label)
-        top.addSpacing(8)
-        top.addWidget(QLabel("间隔:"))
+        top.addStretch()
+        layout.addLayout(top)
+
+        # 控制行（独立成行，避免窄面板下顶部溢出）
+        ctrl = QHBoxLayout()
+        ctrl.setSpacing(8)
+        ctrl.addWidget(QLabel("间隔:"))
         self._interval_spin = QDoubleSpinBox()
         self._interval_spin.setRange(0.2, 10.0)
         self._interval_spin.setSingleStep(0.1)
         self._interval_spin.setValue(1.0)
         self._interval_spin.setSuffix(" s")
         self._interval_spin.setFixedWidth(90)
-        top.addWidget(self._interval_spin)
+        ctrl.addWidget(self._interval_spin)
         self._start_btn = QPushButton("开始监控")
         self._start_btn.setEnabled(False)
         self._start_btn.clicked.connect(self._start)
-        top.addWidget(self._start_btn)
+        ctrl.addWidget(self._start_btn)
         self._stop_btn = QPushButton("停止")
         self._stop_btn.setEnabled(False)
         self._stop_btn.clicked.connect(self._stop)
-        top.addWidget(self._stop_btn)
+        ctrl.addWidget(self._stop_btn)
         self._reset_btn = QPushButton("重置计数")
         self._reset_btn.setEnabled(False)
-        self._reset_btn.setToolTip("清零设备端 gfxinfo 统计并清空本地采样")
+        self._reset_btn.setToolTip("清零设备端渲染统计（gfxinfo reset / SurfaceFlinger latency-clear）并清空本地采样")
         self._reset_btn.clicked.connect(self._reset)
-        top.addWidget(self._reset_btn)
+        ctrl.addWidget(self._reset_btn)
         self._export_btn = QPushButton("导出 CSV")
         self._export_btn.clicked.connect(self._export)
-        top.addWidget(self._export_btn)
-        layout.addLayout(top)
+        ctrl.addWidget(self._export_btn)
+        ctrl.addStretch()
+        layout.addLayout(ctrl)
 
         # 阈值行
         thr = QHBoxLayout()
@@ -332,7 +389,10 @@ class FramePanel(QWidget):
         pkg = self._app_combo.currentData()
         if pkg is None:
             pkg = self._app_combo.currentText().strip()
-        self._monitor.set_package(pkg or "")
+        if isinstance(self._monitor, SurfaceMonitor):
+            self._monitor.set_layer(pkg or "")
+        else:
+            self._monitor.set_package(pkg or "")
         self._monitor._interval = self._interval_spin.value()
         self._monitor.jank_threshold = self._jank_spin.value()
         self._monitor.min_fps = self._min_fps_spin.value()

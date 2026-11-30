@@ -90,15 +90,18 @@
 - **示例日志**：`examples/sample_logcat.txt` 可直接导入体验完整流程
 
 ### 8. 掉帧 / 帧率监控
-- **采样原理**：定时执行 `adb shell dumpsys gfxinfo <包名>`，对累计帧数 / Janky 帧做差得到每个区间的新增帧、掉帧率与近似 FPS
-- **目标应用**：可选指定包名或「当前前台应用」（自动跟踪前台），应用列表后台加载
+- **双测量路径**：面板顶部「测量路径」可切换
+  - **应用 UI 渲染 (gfxinfo)**：定时执行 `adb shell dumpsys gfxinfo <包名>`，对累计帧数 / Janky 帧做差得到每个区间的新增帧、掉帧率与近似 FPS，适合 View 体系界面
+  - **独立渲染层 (SurfaceFlinger)**：定时执行 `adb shell dumpsys SurfaceFlinger --latency <图层名>`，直接读取合成器逐帧送显时间戳，适合 **视频播放 / 游戏 / 相机预览等 SurfaceView 独立送显内容**（gfxinfo 统计不到）；按相邻帧送显间隔 > 刷新周期 ×1.5 判定错过 Vsync
+- **目标选择**：gfxinfo 路径选包名或「当前前台应用」；SurfaceFlinger 路径选图层名（`--list` 后台筛出应用相关图层，含 `SurfaceView[...]` / `BLAST`）或「自动（前台应用图层）」
 - **掉帧判定**：区间掉帧率 ≥ 阈值（默认 10%）或 FPS < 最低值（默认 30）判为掉帧，并按严重程度分级；**空闲（无新帧）不误报**
-- **成因诊断**：基于 gfxinfo 细分计数（UI 线程慢 / Bitmap 上传慢 / 绘制命令慢 / 错过 Vsync / 错过帧截止 / 输入延迟高）给出每次掉帧的**根因与排查建议**，逐区间标注并累计汇总；无细分成因时提示用 systrace / Perfetto 进一步定位
+- **成因诊断**：gfxinfo 路径基于细分计数（UI 线程慢 / Bitmap 上传慢 / 绘制命令慢 / 错过 Vsync / 错过帧截止 / 输入延迟高）给出每次掉帧的**根因与排查建议**；SurfaceFlinger 路径标注错过 Vsync 次数；逐区间标注并累计汇总，无细分成因时提示用 systrace / Perfetto 进一步定位
 - **首帧基线**：首个快照仅作基线，历史累计帧不计入区间，避免 FPS 虚高
 - **FPS 趋势曲线**：自绘趋势图（掉帧点标红 + 最低 FPS 参考线），无需额外绘图依赖
 - **实时统计**：实时 FPS / 平均 FPS / 累计帧数 / 掉帧率 / 掉帧次数 五卡片
 - **过滤 / 导出**：「仅看掉帧」聚焦异常区间；采样明细可导出 CSV
-- **重置计数**：一键 `dumpsys gfxinfo <包名> reset` 清零设备统计
+- **重置计数**：一键清零设备统计（gfxinfo `reset` / SurfaceFlinger `--latency-clear`）
+- **注意**：SurfaceFlinger `--latency` 为最近 128 帧滚动窗口，高刷屏建议采样间隔 ≤1s 以免漏计
 
 ### 9. CAN 总线监控
 - **DBC 解析**：加载 DBC 文件，按信号定义解析报文
@@ -173,6 +176,7 @@ vehicle_test_app/
 │   │   ├── adb_device.py            # ADB 设备
 │   │   ├── logcat.py                # Logcat 抓取/解析/问题检测引擎
 │   │   ├── frame_monitor.py         # 掉帧/帧率监控引擎（gfxinfo 采样）
+│   │   ├── surface_flinger.py       # SurfaceFlinger 独立渲染层采样（--latency）
 │   │   ├── ui_automation.py         # UI 自动化（点击/滑动/文本/控件树）
 │   │   ├── dbc_parser.py            # CAN DBC 文件解析
 │   │   └── virtual_can.py           # 虚拟 CAN 总线（无硬件时模拟）
@@ -391,11 +395,11 @@ python main.py --cli \
 
 ### 8. 掉帧 / 帧率监控
 1. 切换到「🎞 掉帧监控」标签页，左侧连接 ADB 设备
-2. 选择目标应用（指定包名或「当前前台应用」），设置采样间隔
+2. 选择「测量路径」：普通界面用 **gfxinfo**（选包名或「当前前台应用」）；视频/游戏等 SurfaceView 独立渲染用 **SurfaceFlinger**（选图层名或「自动（前台应用图层）」），设置采样间隔
 3. 配置判定阈值：掉帧率阈值（默认 10%）与最低 FPS（默认 30）
 4. 点击「开始监控」，实时查看 FPS 趋势曲线、五卡片统计与采样明细
 5. 操作被测应用产生渲染帧；掉帧区间标红，「掉帧原因分析」区给出根因与排查建议，「仅看掉帧」可聚焦异常
-6. 「导出 CSV」保存采样数据（含掉帧原因列）；「重置计数」清零设备端 gfxinfo 统计
+6. 「导出 CSV」保存采样数据（含掉帧原因列）；「重置计数」清零设备端统计（gfxinfo reset / SurfaceFlinger latency-clear）
 
 ### 9. 使用 AI 助手
 1. 工具栏「🤖 AI 助手」或菜单「AI → AI 测试助手」
