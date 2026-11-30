@@ -8,6 +8,7 @@ import pytest
 from core.device.frame_monitor import (
     FrameStats, FrameSample, FrameMonitor, parse_gfxinfo,
     compute_delta, evaluate_sample, make_sample,
+    cause_delta, diagnose_causes, cause_summary,
 )
 
 
@@ -171,3 +172,71 @@ class TestMonitor:
         assert "FPS" in content
         assert "com.demo.app" in content
         assert "掉帧" in content
+
+
+def _cstats(total, janky, counters, t=None):
+    s = _stats(total, janky, t=t)
+    s.counters = dict(counters)
+    return s
+
+
+class TestCauseDiagnosis:
+    def test_cause_delta(self):
+        prev = _cstats(100, 5, {"slow_ui": 2, "slow_draw": 1})
+        curr = _cstats(160, 12, {"slow_ui": 6, "slow_draw": 1, "missed_vsync": 3})
+        d = cause_delta(prev, curr)
+        assert d["slow_ui"] == 4
+        assert d["slow_draw"] == 0
+        assert d["missed_vsync"] == 3
+
+    def test_cause_delta_reset(self):
+        prev = _cstats(500, 30, {"slow_ui": 20})
+        curr = _cstats(20, 1, {"slow_ui": 2})
+        assert cause_delta(prev, curr)["slow_ui"] == 2
+
+    def test_diagnose_ranked(self):
+        text = diagnose_causes({"slow_ui": 8, "slow_draw": 2, "missed_vsync": 0}, 10)
+        assert "UI 线程慢×8" in text
+        assert text.index("UI 线程慢") < text.index("绘制命令慢")
+
+    def test_diagnose_no_breakdown(self):
+        assert "未细分" in diagnose_causes({}, 5)
+        assert diagnose_causes({}, 0) == ""
+
+    def test_cause_summary(self):
+        assert cause_summary({"slow_ui": 3, "slow_bitmap": 0}) == "UI 线程慢 3"
+        assert cause_summary({}) == "无细分成因"
+
+    def test_make_sample_diagnosis(self):
+        prev = _cstats(100, 5, {"slow_ui": 2}, t=1000.0)
+        curr = _cstats(160, 25, {"slow_ui": 12}, t=1001.0)  # 60帧20掉帧=33%
+        s = make_sample(prev, curr, 1.0, 0)
+        assert s.dropped
+        assert s.causes["slow_ui"] == 10
+        assert "UI 线程慢" in s.diagnosis
+
+    def test_low_fps_drop_fallback_diagnosis(self):
+        prev = _stats(100, 0, t=1000.0)
+        curr = _stats(120, 0, t=1001.0)  # 20fps < 30，无掉帧帧
+        s = make_sample(prev, curr, 1.0, 0)
+        assert s.dropped
+        assert s.janky == 0
+        assert "帧率低于阈值" in s.diagnosis
+
+    def test_monitor_cause_stats(self):
+        m = FrameMonitor()
+        prev = _cstats(100, 5, {"slow_ui": 2}, t=1000.0)
+        curr = _cstats(160, 25, {"slow_ui": 12}, t=1001.0)
+        m.load_samples([make_sample(prev, curr, 1.0, 0)])
+        st = m.stats()
+        assert st["causes"]["slow_ui"] == 10
+        assert st["drop_count"] == 1
+
+    def test_export_has_cause(self, tmp_path):
+        prev = _cstats(100, 5, {"slow_ui": 2}, t=1000.0)
+        curr = _cstats(160, 25, {"slow_ui": 12}, t=1001.0)
+        out = tmp_path / "frames.csv"
+        FrameMonitor.export([make_sample(prev, curr, 1.0, 0)], str(out))
+        content = out.read_text(encoding="utf-8-sig")
+        assert "掉帧原因" in content
+        assert "UI 线程慢" in content

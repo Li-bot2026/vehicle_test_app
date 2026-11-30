@@ -106,6 +106,8 @@ class FrameSample:
     dropped: bool = False
     severity: str = "ok"         # ok / warning / critical
     note: str = ""
+    causes: Dict[str, int] = field(default_factory=dict)  # 区间各成因增量
+    diagnosis: str = ""          # 掉帧原因中文解释
 
 
 def compute_delta(prev: Optional[FrameStats], curr: FrameStats,
@@ -147,11 +149,74 @@ def make_sample(prev: Optional[FrameStats], curr: FrameStats, interval: float,
         frames, janky, interval, jank_threshold, min_fps)
     rate = (janky / frames * 100.0) if frames > 0 else 0.0
     fps = (frames / interval) if interval > 0 else 0.0
+    causes = cause_delta(prev, curr)
+    diagnosis = diagnose_causes(causes, janky) if dropped else ""
+    if dropped and not diagnosis:
+        diagnosis = ("帧率低于阈值但 gfxinfo 未记录掉帧成因：界面静止时属正常；"
+                     "若操作中仍偏低，多为渲染负载/垂直同步限制，建议用 systrace / Perfetto 定位。")
     return FrameSample(
         seq=seq, wall_time=curr.wall_time, interval=interval,
         package=curr.package, frames=frames, janky=janky,
         janky_percent=rate, fps=fps, p95=curr.percentiles.get(95, 0),
-        dropped=dropped, severity=severity, note=note)
+        dropped=dropped, severity=severity, note=note,
+        causes=causes, diagnosis=diagnosis)
+
+
+# ============================================================
+# 掉帧成因诊断（gfxinfo 细分计数）
+# ============================================================
+
+# 键 -> (中文名, 排查建议)；顺序即展示优先级
+CAUSE_INFO = {
+    "slow_ui": ("UI 线程慢",
+                "主线程承担了过多工作（业务逻辑/布局/measure）。将耗时操作移出主线程，简化布局层级。"),
+    "slow_bitmap": ("Bitmap 上传慢",
+                    "大尺寸纹理上传阻塞渲染。按显示尺寸采样压缩 Bitmap、复用图片、避免主线程解码。"),
+    "slow_draw": ("绘制命令慢",
+                  "GPU 绘制指令耗时（过度绘制/复杂着色）。减少过度绘制、合并图层、简化自定义绘制。"),
+    "missed_vsync": ("错过 Vsync",
+                     "帧提交错过垂直同步信号，多由上游耗时引起。结合 UI/绘制成因定位上游瓶颈。"),
+    "frame_deadline_missed": ("错过帧截止时间",
+                              "帧未在 deadline 前完成。检查主线程与 RenderThread 耗时，降低单帧工作量。"),
+    "high_input_latency": ("输入延迟高",
+                           "输入事件到渲染响应偏慢。检查主线程是否被阻塞、事件处理是否过重。"),
+}
+
+
+def cause_delta(prev: Optional[FrameStats], curr: FrameStats) -> Dict[str, int]:
+    """各成因计数的区间增量；进程重启计数回退按重置处理"""
+    reset = prev is None or curr.total_frames < prev.total_frames
+    out: Dict[str, int] = {}
+    for key in CAUSE_INFO:
+        c = curr.counters.get(key, 0)
+        p = 0 if reset else prev.counters.get(key, 0)
+        out[key] = max(0, c - p)
+    return out
+
+
+def diagnose_causes(causes: Dict[str, int], janky: int) -> str:
+    """根据成因增量给出中文根因解释（按数量降序，取主要成因）"""
+    ranked = sorted(((k, v) for k, v in causes.items() if v > 0),
+                    key=lambda kv: kv[1], reverse=True)
+    if not ranked:
+        if janky > 0:
+            return ("gfxinfo 未细分出具体成因，瓶颈可能在 GPU/合成层。"
+                    "建议用 systrace / Perfetto 抓取渲染管线进一步定位。")
+        return ""
+    parts = []
+    for key, count in ranked[:3]:
+        label, advice = CAUSE_INFO[key]
+        parts.append(f"{label}×{count}：{advice}")
+    return "；".join(parts)
+
+
+def cause_summary(causes: Dict[str, int]) -> str:
+    """成因累计的简短汇总（用于卡片/标签）"""
+    ranked = sorted(((k, v) for k, v in causes.items() if v > 0),
+                    key=lambda kv: kv[1], reverse=True)
+    if not ranked:
+        return "无细分成因"
+    return " · ".join(f"{CAUSE_INFO[k][0]} {v}" for k, v in ranked)
 
 
 # ============================================================
@@ -180,6 +245,7 @@ class FrameMonitor:
         self._total_frames = 0
         self._total_janky = 0
         self._drop_count = 0
+        self._total_causes: Dict[str, int] = {k: 0 for k in CAUSE_INFO}
         self._fail_count = 0
         self.error = ""
 
@@ -267,6 +333,8 @@ class FrameMonitor:
             self._last = stats
             self._total_frames += sample.frames
             self._total_janky += sample.janky
+            for k, v in sample.causes.items():
+                self._total_causes[k] = self._total_causes.get(k, 0) + v
             if sample.dropped:
                 self._drop_count += 1
 
@@ -298,6 +366,7 @@ class FrameMonitor:
             self._total_frames = 0
             self._total_janky = 0
             self._drop_count = 0
+            self._total_causes = {k: 0 for k in CAUSE_INFO}
 
     def load_samples(self, samples: List[FrameSample]):
         with self._lock:
@@ -305,12 +374,15 @@ class FrameMonitor:
             self._total_frames = 0
             self._total_janky = 0
             self._drop_count = 0
+            self._total_causes = {k: 0 for k in CAUSE_INFO}
             for s in samples:
                 s.seq = self._seq
                 self._seq += 1
                 self._samples.append(s)
                 self._total_frames += s.frames
                 self._total_janky += s.janky
+                for k, v in s.causes.items():
+                    self._total_causes[k] = self._total_causes.get(k, 0) + v
                 if s.dropped:
                     self._drop_count += 1
 
@@ -341,6 +413,7 @@ class FrameMonitor:
                 "last_fps": last_fps,
                 "drop_count": self._drop_count,
                 "p95": self._last.percentiles.get(95, 0) if self._last else 0,
+                "causes": dict(self._total_causes),
                 "fail_count": self._fail_count,
             }
 
@@ -348,10 +421,11 @@ class FrameMonitor:
     def export(samples: List[FrameSample], path: str) -> int:
         """导出采样为 CSV，返回行数"""
         with open(path, "w", encoding="utf-8-sig", newline="") as f:
-            f.write("时间,包名,区间秒,新增帧,掉帧,掉帧率%,FPS,P95ms,是否掉帧,级别,说明\n")
+            f.write("时间,包名,区间秒,新增帧,掉帧,掉帧率%,FPS,P95ms,是否掉帧,级别,说明,掉帧原因\n")
             for s in samples:
                 ts = time.strftime("%H:%M:%S", time.localtime(s.wall_time))
+                diag = (s.diagnosis or "").replace('"', "'")
                 f.write(f"{ts},{s.package},{s.interval:.2f},{s.frames},{s.janky},"
                         f"{s.janky_percent:.2f},{s.fps:.2f},{s.p95},"
-                        f"{'是' if s.dropped else '否'},{s.severity},{s.note}\n")
+                        f"{'是' if s.dropped else '否'},{s.severity},{s.note},\"{diag}\"\n")
         return len(samples)

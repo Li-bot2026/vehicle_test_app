@@ -24,7 +24,7 @@ from PyQt6.QtGui import QFont, QColor, QPainter, QPen
 
 from loguru import logger
 
-from core.device.frame_monitor import FrameMonitor, FrameSample
+from core.device.frame_monitor import FrameMonitor, FrameSample, cause_summary, CAUSE_INFO
 from ui.styles.theme import Tokens as T
 
 
@@ -275,6 +275,20 @@ class FramePanel(QWidget):
         tl.addWidget(self._trend)
         layout.addWidget(trend_group)
 
+        # 掉帧原因分析
+        cause_group = QGroupBox("掉帧原因分析")
+        cl = QVBoxLayout(cause_group)
+        self._cause_summary_label = QLabel("累计成因：无细分成因")
+        self._cause_summary_label.setStyleSheet(
+            f"color: {T.TEXT_PRIMARY}; font-weight: bold; background: transparent;")
+        cl.addWidget(self._cause_summary_label)
+        self._cause_detail_label = QLabel("开始监控后，掉帧区间会在此给出根因与排查建议。")
+        self._cause_detail_label.setWordWrap(True)
+        self._cause_detail_label.setStyleSheet(
+            f"color: {T.TEXT_SECONDARY}; font-size: {T.FONT_SIZE_SM}pt; background: transparent;")
+        cl.addWidget(self._cause_detail_label)
+        layout.addWidget(cause_group)
+
         # 采样明细
         log_group = QGroupBox("采样明细")
         ll = QVBoxLayout(log_group)
@@ -387,6 +401,10 @@ class FramePanel(QWidget):
                 f"({s.janky_percent:4.1f}%)  P95 {s.p95:3d}ms  [{flag}] {s.note}")
         self._log_view.appendHtml(
             f'<span style="color:{color}; white-space:pre;">{text}</span>')
+        if s.dropped and s.diagnosis:
+            self._log_view.appendHtml(
+                f'<span style="color:{T.TEXT_SECONDARY}; white-space:pre;">'
+                f'        ↳ 原因：{s.diagnosis}</span>')
         sb = self._log_view.verticalScrollBar()
         sb.setValue(sb.maximum())
 
@@ -403,6 +421,15 @@ class FramePanel(QWidget):
         self._frames_value.setText(str(st.get('total_frames', 0)))
         self._rate_value.setText(f"{st.get('janky_percent', 0):.1f}%")
         self._drop_value.setText(str(st.get('drop_count', 0)))
+        self._cause_summary_label.setText(
+            "累计成因：" + cause_summary(st.get("causes", {})))
+        last_drop = next((s for s in reversed(self._samples) if s.dropped), None)
+        if last_drop is not None and last_drop.diagnosis:
+            self._cause_detail_label.setText(
+                f"最近掉帧（{time.strftime('%H:%M:%S', time.localtime(last_drop.wall_time))}）："
+                f"{last_drop.diagnosis}")
+        elif st.get('drop_count', 0) == 0:
+            self._cause_detail_label.setText("当前无掉帧。掉帧区间会在此给出根因与排查建议。")
 
     def _export(self):
         samples = [s for s in self._samples if self._visible(s)]
