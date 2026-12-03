@@ -110,6 +110,9 @@
 - **一键修复**：⚡ 一键执行该问题的推荐动作链（自动排除高风险项）；执行前弹出确认框列出全部命令与风险，后台线程执行并逐条回显成功/失败
 - **单项执行**：每个解决方案也可单独「执行」，便于精确控制
 - **自动刷新**：每秒从掉帧与 Logcat 两个监控源增量对齐，无需手动操作
+- **证据链截图**：提交缺陷时自动 `adb exec-out screencap` 截取问题发生时设备画面，连同环境信息（型号/Android 版本/构建号/应用版本）、对齐日志摘录、渲染指标打包落盘到 `reports/incidents/<事件>/`（screenshot.png / logs.txt / report.md）
+- **结构化缺陷描述**：自动生成 Markdown 描述（问题概述 / 环境 / 现象指标 / 对齐证据时间线 / 根因分析 / 建议修复 / 附件），提交前可预览
+- **一键提交缺陷平台**：📤 一键提交到可配置的缺陷管理平台 —— **GitHub Issues**（截图经 Contents API 上传并在正文引用）、**Jira**（Issue+附件）、**禅道 ZenTao**（Bug+附件）、**通用 Webhook**（JSON 含截图 base64，对接 Tapd/PingCode/自建）；「平台配置」对话框保存平台/地址/令牌/项目，提交前确认预览，返回缺陷编号与链接
 
 ### 10. CAN 总线监控
 - **DBC 解析**：加载 DBC 文件，按信号定义解析报文
@@ -189,7 +192,8 @@ vehicle_test_app/
 │   │   ├── dbc_parser.py            # CAN DBC 文件解析
 │   │   └── virtual_can.py           # 虚拟 CAN 总线（无硬件时模拟）
 │   ├── analysis/
-│   │   └── incident.py              # 问题时间线对齐 / 解决方案 / 一键修复
+│   │   ├── incident.py              # 问题时间线对齐 / 解决方案 / 一键修复
+│   │   └── defect.py                # 缺陷证据链 / 一键提交缺陷平台
 │   ├── testcase/
 │   │   ├── model.py                 # 数据模型（TestCase/TestSuite/TestStep）
 │   │   ├── parser.py                # 用例解析器（YAML/JSON/CSV/Excel）
@@ -419,6 +423,8 @@ python main.py --cli \
 4. 右侧查看根因解释与对齐证据（掉帧指标 + 同窗口日志原文）
 5. 点击「⚡ 一键修复」执行推荐动作链，或单项「执行」；确认框会列出将运行的 ADB 命令与风险
 6. 「执行结果」区逐条回显命令成功/失败，可据此复测验证
+7. 「平台配置」选择缺陷平台（GitHub/Jira/禅道/Webhook）并填写地址/令牌/项目
+8. 选中问题后点「📤 提交缺陷」：自动截屏+生成描述→预览确认→一键提交，返回缺陷编号与链接；证据同时保存到 `reports/incidents/`
 
 ### 10. 使用 AI 助手
 1. 工具栏「🤖 AI 助手」或菜单「AI → AI 测试助手」
@@ -574,6 +580,16 @@ ai:
   auto_repair: false                     # 无需确认直接修复
   max_fix_rounds: 2                      # 单用例最大自动修复次数
   offline_fallback: true                 # AI 不可用时回退规则引擎
+
+defect:
+  platform: github                       # github / jira / zentao / webhook
+  base_url: ""                           # jira/zentao/webhook 根地址
+  token: ""                              # 平台令牌 / PAT（勿提交到版本库）
+  owner: ""                              # github 组织/用户
+  project: ""                            # github 仓库 / jira 项目键 / 禅道产品ID
+  username: ""                           # jira 账号邮箱
+  issue_type: Bug                        # jira 问题类型
+  branch: main                           # github 证据上传分支
 ```
 
 > ⚠️ **请勿将真实 API Key 提交到版本库。** `config.yaml` 位于用户目录，不在仓库内。

@@ -125,6 +125,19 @@ class AIConfig:
 
 
 @dataclass
+class DefectConfig:
+    """缺陷管理平台提交配置"""
+    platform: str = "github"             # github / jira / zentao / webhook
+    base_url: str = ""                   # jira/zentao/webhook 根地址；github 留空用官方
+    token: str = ""                      # 平台令牌 / PAT
+    owner: str = ""                      # github 组织/用户
+    project: str = ""                    # github 仓库 / jira 项目键 / zentao 产品ID
+    username: str = ""                   # jira 账号邮箱
+    issue_type: str = "Bug"              # jira 问题类型
+    branch: str = "main"                 # github 证据上传分支
+
+
+@dataclass
 class AppConfig:
     """应用总配置"""
     serial: SerialConfig = field(default_factory=SerialConfig)
@@ -135,6 +148,7 @@ class AppConfig:
     log: LogConfig = field(default_factory=LogConfig)
     environment: EnvironmentConfig = field(default_factory=EnvironmentConfig)
     ai: AIConfig = field(default_factory=AIConfig)
+    defect: DefectConfig = field(default_factory=DefectConfig)
 
 
 # ============================================================
@@ -280,6 +294,7 @@ class ConfigManager:
             "log": LogConfig,
             "environment": EnvironmentConfig,
             "ai": AIConfig,
+            "defect": DefectConfig,
         }
         for section_name, section_cls in section_map.items():
             section_data = data.get(section_name, {})

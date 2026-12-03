@@ -14,16 +14,19 @@ from typing import List, Optional
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGroupBox, QLabel, QDoubleSpinBox,
     QPushButton, QPlainTextEdit, QListWidget, QListWidgetItem, QSplitter,
-    QMessageBox, QFrame, QScrollArea,
+    QMessageBox, QFrame, QScrollArea, QDialog, QLineEdit, QComboBox,
+    QGridLayout, QDialogButtonBox,
 )
 from PyQt6.QtCore import Qt, QTimer, QThread, pyqtSignal
-from PyQt6.QtGui import QFont, QColor
+from PyQt6.QtGui import QFont, QColor, QPixmap
 
 from loguru import logger
 
 from core.analysis.incident import (
     Incident, Remedy, align_incidents, one_click_plan, execute_plan, execute_remedy,
 )
+from core.analysis.defect import capture_evidence, submit_defect
+from config.settings import ConfigManager
 from ui.styles.theme import Tokens as T
 
 
@@ -45,6 +48,89 @@ class _FixWorker(QThread):
                                  "remedy": "执行异常"}])
 
 
+class _CaptureWorker(QThread):
+    finished = pyqtSignal(object)
+
+    def __init__(self, device, incident, out_dir, parent=None):
+        super().__init__(parent)
+        self._device = device
+        self._incident = incident
+        self._out_dir = out_dir
+
+    def run(self):
+        try:
+            self.finished.emit(capture_evidence(self._device, self._incident, self._out_dir))
+        except Exception as e:  # pragma: no cover
+            logger.debug(f"证据采集异常: {e}")
+            self.finished.emit(None)
+
+
+class _SubmitWorker(QThread):
+    finished = pyqtSignal(dict)
+
+    def __init__(self, bundle, cfg, parent=None):
+        super().__init__(parent)
+        self._bundle = bundle
+        self._cfg = cfg
+
+    def run(self):
+        try:
+            self.finished.emit(submit_defect(self._bundle, self._cfg))
+        except Exception as e:  # pragma: no cover
+            self.finished.emit({"ok": False, "url": "", "key": "",
+                                "message": f"提交异常: {e}"})
+
+
+class _DefectConfigDialog(QDialog):
+    """缺陷平台配置"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("缺陷管理平台配置")
+        self.setMinimumWidth(460)
+        cfg = ConfigManager().config.defect
+        grid = QGridLayout(self)
+        grid.setSpacing(8)
+        self._platform = QComboBox()
+        for key, label in [("github", "GitHub Issues"), ("jira", "Jira"),
+                           ("zentao", "禅道 ZenTao"), ("webhook", "通用 Webhook")]:
+            self._platform.addItem(label, key)
+        idx = self._platform.findData(cfg.platform)
+        self._platform.setCurrentIndex(max(0, idx))
+        self._base_url = QLineEdit(cfg.base_url)
+        self._token = QLineEdit(cfg.token)
+        self._token.setEchoMode(QLineEdit.EchoMode.Password)
+        self._owner = QLineEdit(cfg.owner)
+        self._project = QLineEdit(cfg.project)
+        self._username = QLineEdit(cfg.username)
+        self._issue_type = QLineEdit(cfg.issue_type)
+        self._branch = QLineEdit(cfg.branch)
+        rows = [("平台", self._platform), ("Base URL", self._base_url),
+                ("令牌 / PAT", self._token), ("Owner(github)", self._owner),
+                ("项目/仓库/产品ID", self._project), ("账号(jira)", self._username),
+                ("问题类型(jira)", self._issue_type), ("分支(github)", self._branch)]
+        for r, (label, w) in enumerate(rows):
+            grid.addWidget(QLabel(label), r, 0)
+            grid.addWidget(w, r, 1)
+        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
+                                | QDialogButtonBox.StandardButton.Cancel)
+        btns.accepted.connect(self.accept)
+        btns.rejected.connect(self.reject)
+        grid.addWidget(btns, len(rows), 0, 1, 2)
+
+    def apply(self):
+        cfg = ConfigManager().config.defect
+        cfg.platform = self._platform.currentData()
+        cfg.base_url = self._base_url.text().strip()
+        cfg.token = self._token.text().strip()
+        cfg.owner = self._owner.text().strip()
+        cfg.project = self._project.text().strip()
+        cfg.username = self._username.text().strip()
+        cfg.issue_type = self._issue_type.text().strip() or "Bug"
+        cfg.branch = self._branch.text().strip() or "main"
+        ConfigManager().save()
+
+
 class IncidentPanel(QWidget):
     """问题时间线对齐 + 解决方案 + 一键修复"""
 
@@ -56,6 +142,8 @@ class IncidentPanel(QWidget):
         self._incidents: List[Incident] = []
         self._selected_key = None
         self._worker: Optional[_FixWorker] = None
+        self._capture_worker: Optional[_CaptureWorker] = None
+        self._submit_worker: Optional[_SubmitWorker] = None
         self._signature = None
         self._init_ui()
         self._poll_timer = QTimer(self)
@@ -113,6 +201,9 @@ class IncidentPanel(QWidget):
         self._refresh_btn = QPushButton("立即对齐")
         self._refresh_btn.clicked.connect(self._force_refresh)
         top.addWidget(self._refresh_btn)
+        self._config_btn = QPushButton("平台配置")
+        self._config_btn.clicked.connect(self._open_config)
+        top.addWidget(self._config_btn)
         self._device_label = QLabel("未连接")
         self._device_label.setStyleSheet(f"color: {T.TEXT_TERTIARY};")
         top.addWidget(self._device_label)
@@ -164,12 +255,19 @@ class IncidentPanel(QWidget):
         el.addWidget(self._evidence_view)
         rl.addWidget(ev_group)
 
-        fix_group = QGroupBox("解决方案 / 一键修复")
+        fix_group = QGroupBox("解决方案 / 一键修复 / 提交缺陷")
         fl = QVBoxLayout(fix_group)
+        fix_row = QHBoxLayout()
+        fix_row.setSpacing(8)
         self._oneclick_btn = QPushButton("⚡ 一键修复（执行推荐动作链）")
         self._oneclick_btn.setEnabled(False)
         self._oneclick_btn.clicked.connect(self._one_click)
-        fl.addWidget(self._oneclick_btn)
+        fix_row.addWidget(self._oneclick_btn, 1)
+        self._submit_btn = QPushButton("📤 提交缺陷（证据链+描述）")
+        self._submit_btn.setEnabled(False)
+        self._submit_btn.clicked.connect(self._submit_defect)
+        fix_row.addWidget(self._submit_btn, 1)
+        fl.addLayout(fix_row)
         self._remedy_box = QVBoxLayout()
         self._remedy_box.setSpacing(6)
         fl.addLayout(self._remedy_box)
@@ -321,6 +419,9 @@ class IncidentPanel(QWidget):
         busy = self._worker is not None and self._worker.isRunning()
         has = self._current() is not None and self._adb_device is not None
         self._oneclick_btn.setEnabled(has and not busy)
+        submitting = ((self._capture_worker is not None and self._capture_worker.isRunning())
+                      or (self._submit_worker is not None and self._submit_worker.isRunning()))
+        self._submit_btn.setEnabled(has and not submitting)
 
     def _confirm(self, plan: List[Remedy], title: str) -> bool:
         detail = "\n".join(
@@ -374,4 +475,79 @@ class IncidentPanel(QWidget):
         self._result_view.setPlainText("\n".join(lines))
         self._status_label.setText(f"修复执行完成：{ok}/{len(results)} 成功")
         self._worker = None
+        self._update_fix_enabled()
+
+    # ---------- 缺陷提交 ----------
+
+    def _open_config(self):
+        dlg = _DefectConfigDialog(self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            dlg.apply()
+            cfg = ConfigManager().config.defect
+            self._status_label.setText(f"缺陷平台已配置：{cfg.platform}")
+
+    def _submit_defect(self):
+        inc = self._current()
+        if inc is None or self._adb_device is None:
+            return
+        self._status_label.setText("正在采集证据链（截屏/环境/日志）…")
+        self._capture_worker = _CaptureWorker(
+            self._adb_device, inc, "reports/incidents", self)
+        self._capture_worker.finished.connect(self._on_captured)
+        self._capture_worker.start()
+        self._update_fix_enabled()
+
+    def _on_captured(self, bundle):
+        self._capture_worker = None
+        self._update_fix_enabled()
+        if bundle is None:
+            QMessageBox.warning(self, "提交缺陷", "证据采集失败，请检查设备连接")
+            return
+        cfg = ConfigManager().config.defect
+        dlg = QDialog(self)
+        dlg.setWindowTitle("提交缺陷预览")
+        dlg.setMinimumSize(640, 560)
+        vl = QVBoxLayout(dlg)
+        vl.addWidget(QLabel(
+            f"平台：{cfg.platform}    目标：{cfg.owner + '/' if cfg.owner else ''}"
+            f"{cfg.project or cfg.base_url or '（未配置）'}"))
+        if bundle.screenshot_path:
+            pix = QPixmap(bundle.screenshot_path)
+            if not pix.isNull():
+                lbl = QLabel()
+                lbl.setPixmap(pix.scaledToWidth(300, Qt.TransformationMode.SmoothTransformation))
+                lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                vl.addWidget(lbl)
+        view = QPlainTextEdit()
+        view.setReadOnly(True)
+        view.setPlainText(bundle.description)
+        vl.addWidget(view, 1)
+        vl.addWidget(QLabel(f"证据目录：{bundle.report_path}"))
+        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
+                                | QDialogButtonBox.StandardButton.Cancel)
+        btns.button(QDialogButtonBox.StandardButton.Ok).setText("确认提交")
+        btns.accepted.connect(dlg.accept)
+        btns.rejected.connect(dlg.reject)
+        vl.addWidget(btns)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            self._status_label.setText("已取消提交（证据已保存到本地）")
+            return
+        self._status_label.setText("正在提交到缺陷平台…")
+        self._submit_worker = _SubmitWorker(bundle, cfg, self)
+        self._submit_worker.finished.connect(self._on_submitted)
+        self._submit_worker.start()
+        self._update_fix_enabled()
+
+    def _on_submitted(self, result: dict):
+        self._submit_worker = None
+        ok = result.get("ok")
+        lines = ["提交成功" if ok else "提交失败",
+                 f"平台返回：{result.get('message', '')}"]
+        if result.get("key"):
+            lines.append(f"缺陷编号：{result['key']}")
+        if result.get("url"):
+            lines.append(f"链接：{result['url']}")
+        self._result_view.setPlainText("\n".join(lines))
+        self._status_label.setText(
+            f"缺陷提交{'成功' if ok else '失败'}：{result.get('message', '')}")
         self._update_fix_enabled()
