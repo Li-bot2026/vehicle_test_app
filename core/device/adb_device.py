@@ -426,7 +426,15 @@ class ADBDevice(BaseDevice):
     # ---------- 截图与录屏 ----------
 
     def take_screenshot(self, local_path: str) -> bool:
-        """截取屏幕"""
+        """截取屏幕。优先 exec-out 单次往返拿 PNG 字节（快），失败回退设备端落盘+pull。"""
+        try:
+            data = self.screencap_bytes()
+            if data:
+                Path(local_path).parent.mkdir(parents=True, exist_ok=True)
+                Path(local_path).write_bytes(data)
+                return True
+        except Exception as e:
+            logger.debug(f"exec-out 截图失败，回退 pull: {e}")
         try:
             remote = "/sdcard/screenshot.png"
             self.shell(f"screencap -p {remote}")
@@ -583,10 +591,12 @@ class ADBDevice(BaseDevice):
                 return list(cached)
 
         remote = "/sdcard/window_dump.xml"
-        self.shell(f"uiautomator dump {remote}", timeout=timeout)
+        # 单次 exec-out 往返：设备端先 dump 再 cat，省去"shell dump + exec-out cat"两次往返
         try:
             result = subprocess.run(
-                self._build_cmd("exec-out", f"cat {remote}"),
+                self._build_cmd(
+                    "exec-out",
+                    f"uiautomator dump {remote} >/dev/null 2>&1; cat {remote}"),
                 capture_output=True, timeout=timeout,
                 creationflags=_CREATE_NO_WINDOW,
             )
@@ -606,7 +616,7 @@ class ADBDevice(BaseDevice):
 
     def wait_for_text(self, text: str, timeout: float = 10.0,
                       exact: bool = False,
-                      interval: float = 0.8,
+                      interval: float = 0.4,
                       cancel: Optional[Callable[[], bool]] = None
                       ) -> Tuple[bool, str]:
         """等待界面出现指定文字（也可作为页面加载/结果校验）"""
@@ -720,7 +730,8 @@ class ADBDevice(BaseDevice):
                     f"界面中未找到「{text}」（等待 {timeout:.0f}s），"
                     f"当前可见文字：{shown}"
                 )
-            time.sleep(0.8)
+            # dump 本身约 1s，已提供天然节流；此处仅补极短间隔，避免空等拖慢执行
+            time.sleep(0.25)
 
     def ui_input_text(self, text: str, clear: bool = False) -> Tuple[bool, str]:
         """

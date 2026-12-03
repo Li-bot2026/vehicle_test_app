@@ -35,6 +35,11 @@ class UiNode:
         return (self.text or self.desc).strip()
 
     @property
+    def resource_id(self) -> str:
+        """resource-id 别名（部分调用方使用 resource_id 而非 rid）"""
+        return self.rid
+
+    @property
     def center(self) -> Tuple[int, int]:
         x1, y1, x2, y2 = self.bounds
         return (x1 + x2) // 2, (y1 + y2) // 2

@@ -62,7 +62,11 @@ def qimage_from_h264_frame(frame) -> Optional[QImage]:
     height, width = arr.shape[:2]
     if width <= 0 or height <= 0:
         return None
-    return QImage(arr.data, width, height, arr.strides[0],
+    # PyQt6 的 QImage 不接受 numpy memoryview，必须转成 bytes；
+    # rgb24 连续存储，行距即 width*3。此前传 memoryview 每帧抛 TypeError，
+    # 导致 H.264 流永远"重连"而无画面（执行画面黑屏）。
+    data = arr.tobytes()
+    return QImage(data, width, height, width * 3,
                   QImage.Format.Format_RGB888).copy()
 
 
