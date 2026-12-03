@@ -569,7 +569,7 @@ class TestRunner:
             nodes = []
             canvas_tried = False
             try:
-                nodes = device.dump_ui()
+                nodes = device.dump_ui(use_cache=True)
                 canvas = _is_canvas_screen(nodes)
             except Exception as e:
                 logger.debug(f"画布界面检测失败: {e}")
@@ -963,7 +963,7 @@ class TestRunner:
         画布渲染界面（游戏/视频）控件树读不到文字时，自动调用离线 OCR，
         把识别到的文字和坐标一并交给模型，可用 tap_text 直接按文字点击。
         """
-        nodes = device.dump_ui()
+        nodes = device.dump_ui(use_cache=True)
         taps = []
         seen = set()
         for node in nodes:
@@ -1315,7 +1315,7 @@ class TestRunner:
         if not target:
             return False, "点击目标为空"
 
-        nodes = device.dump_ui()
+        nodes = device.dump_ui(use_cache=True)
         canvas = _is_canvas_screen(nodes)
 
         if nodes:
@@ -1347,6 +1347,7 @@ class TestRunner:
         # 文字兜底：页面可能还在加载
         ok, msg = device.find_and_tap(
             target, timeout=3.0, cancel=self._engine.checkpoint,
+            initial_nodes=nodes,
         )
         if ok:
             return True, msg
@@ -1360,7 +1361,7 @@ class TestRunner:
     def _screen_texts(self, device, limit: int = 40) -> List[str]:
         """读取当前界面文字：控件树优先，画布界面回退 OCR"""
         try:
-            texts = _readable_texts(device.dump_ui(), limit)
+            texts = _readable_texts(device.dump_ui(use_cache=True), limit)
         except Exception:
             texts = []
         if not texts:

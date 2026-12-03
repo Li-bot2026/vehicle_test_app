@@ -88,6 +88,8 @@ class ADBDevice(BaseDevice):
         self._screen_size: Optional[Tuple[int, int]] = None
         self._ui_lock = threading.Lock()
         self._ui_cache: Tuple[float, List[UiNode]] = (0.0, [])
+        self._input_seq = 0        # 输入事件计数（精确失效控件树缓存，不受时钟精度影响）
+        self._ui_cache_seq = 0     # 缓存抓取时刻的输入计数
 
     def _build_cmd(self, *args) -> List[str]:
         """构建 adb 命令，自动添加 -s 序列号参数"""
@@ -558,6 +560,7 @@ class ADBDevice(BaseDevice):
 
     def input_tap(self, x: int, y: int) -> bool:
         """模拟点击屏幕坐标 (设备分辨率坐标系)"""
+        self._mark_input()
         success, output = self.shell(f"input tap {int(x)} {int(y)}")
         if not success:
             logger.warning(f"点击注入失败: {output}")
@@ -566,6 +569,7 @@ class ADBDevice(BaseDevice):
     def input_swipe(self, x1: int, y1: int, x2: int, y2: int,
                     duration_ms: int = 300) -> bool:
         """模拟滑动（也可用于长按：起止坐标相同 + 较长时长）"""
+        self._mark_input()
         success, output = self.shell(
             f"input swipe {int(x1)} {int(y1)} {int(x2)} {int(y2)} {int(duration_ms)}"
         )
@@ -575,10 +579,15 @@ class ADBDevice(BaseDevice):
 
     def keyevent(self, code: int) -> bool:
         """发送按键事件（如 3=HOME, 4=BACK, 26=POWER, 187=APP_SWITCH）"""
+        self._mark_input()
         success, output = self.shell(f"input keyevent {int(code)}")
         if not success:
             logger.warning(f"按键注入失败: {output}")
         return success
+
+    def _mark_input(self):
+        """记录输入事件：此后控件树缓存失效，保证不会读到输入前的旧界面"""
+        self._input_seq += 1
 
     # ---------- 界面元素操作 ----------
 
@@ -587,8 +596,11 @@ class ADBDevice(BaseDevice):
         """抓取当前界面控件树（uiautomator dump）"""
         with self._ui_lock:
             ts, cached = self._ui_cache
-            if use_cache and cached and time.time() - ts < 0.8:
+            # 缓存仅在"抓取后未发生任何输入"且未过期时复用，避免读到旧界面
+            if (use_cache and cached and self._ui_cache_seq == self._input_seq
+                    and time.time() - ts < 0.8):
                 return list(cached)
+        seq_before = self._input_seq
 
         remote = "/sdcard/window_dump.xml"
         # 单次 exec-out 往返：设备端先 dump 再 cat，省去"shell dump + exec-out cat"两次往返
@@ -608,6 +620,7 @@ class ADBDevice(BaseDevice):
         if nodes:
             with self._ui_lock:
                 self._ui_cache = (time.time(), nodes)
+                self._ui_cache_seq = seq_before
         return nodes
 
     def visible_texts(self, limit: int = 60) -> List[str]:
@@ -750,6 +763,7 @@ class ADBDevice(BaseDevice):
         text = text or ""
         if not text:
             return False, "输入内容为空"
+        self._mark_input()
 
         # 特殊处理：纯空格输入
         if text.strip() == "":
@@ -819,7 +833,7 @@ class ADBDevice(BaseDevice):
         增加重试机制：首次点击后重新检测焦点状态，确保输入框真正获得焦点。
         支持通过 resource-id 定位搜索框。
         """
-        nodes = self.dump_ui()
+        nodes = self.dump_ui(use_cache=True)
         edits = [n for n in nodes if n.is_edit_text]
         
         # 如果没有找到 EditText，尝试通过 resource-id 查找搜索框
@@ -846,8 +860,8 @@ class ADBDevice(BaseDevice):
             self.input_tap(*target.center)
             time.sleep(0.5)
             
-            # 重新检测焦点状态
-            nodes = self.dump_ui()
+            # 重新检测焦点状态（刚发生点击，缓存已失效，必为新树）
+            nodes = self.dump_ui(use_cache=True)
             edits = [n for n in nodes if n.is_edit_text]
             # 同样尝试 resource-id 回退
             if not edits:
@@ -869,7 +883,7 @@ class ADBDevice(BaseDevice):
 
     def _find_tappable_text(self, text: str) -> Optional[UiNode]:
         """在界面中寻找与 text 同名的可点击词条"""
-        nodes = self.dump_ui()
+        nodes = self.dump_ui(use_cache=True)
         exact = dedupe_nodes(find_nodes(nodes, text, exact=True))
         if exact:
             return best_node(exact)
