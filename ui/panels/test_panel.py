@@ -92,7 +92,7 @@ class TestPanel(QWidget):
 
         layout.addLayout(toolbar)
 
-        # ---------- 选择 / 批量操作栏 ----------
+        # ---------- 选择栏（第一行）：勾选 / 计数 / 执行次数 ----------
         sel_bar = QHBoxLayout()
         self._chk_all = QCheckBox("全选")
         self._chk_all.setTristate(True)
@@ -108,49 +108,52 @@ class TestPanel(QWidget):
         self._btn_clear.clicked.connect(self._on_clear_checks)
         sel_bar.addWidget(self._btn_clear)
 
-        sel_bar.addSpacing(10)
-
-        self._btn_run_selected = QPushButton("▶ 执行选中")
-        self._btn_run_selected.clicked.connect(self._on_run_selected)
-        sel_bar.addWidget(self._btn_run_selected)
-
-        self._btn_delete = QPushButton("🗑 删除选中")
-        self._btn_delete.clicked.connect(self._on_delete_case)
-        sel_bar.addWidget(self._btn_delete)
-
-        self._btn_dup = QPushButton("📄 复制选中")
-        self._btn_dup.clicked.connect(self._on_duplicate_case)
-        sel_bar.addWidget(self._btn_dup)
-
-        self._btn_export = QPushButton("💾 导出选中")
-        self._btn_export.setToolTip("将选中用例导出为 JSON 文件")
-        self._btn_export.clicked.connect(self._on_export_selected)
-        sel_bar.addWidget(self._btn_export)
-
         sel_bar.addStretch()
 
         # 执行次数：每条用例重复跑 N 轮（即时生效并持久化）
         sel_bar.addWidget(QLabel("执行次数:"))
         self._repeat_spin = QSpinBox()
         self._repeat_spin.setRange(1, 100)
-        self._repeat_spin.setFixedWidth(56)
+        self._repeat_spin.setMinimumWidth(70)
         self._repeat_spin.setToolTip("每条用例重复执行的轮数（1 表示只跑一次）")
         from config.settings import ConfigManager
         self._cm = ConfigManager()
         self._repeat_spin.setValue(getattr(self._cm.config.execution, "repeat_count", 1))
         self._repeat_spin.valueChanged.connect(self._on_repeat_changed)
         sel_bar.addWidget(self._repeat_spin)
-        sel_bar.addSpacing(10)
+
+        layout.addLayout(sel_bar)
+
+        # ---------- 批量操作栏（第二行）：避免单行控件过多溢出 ----------
+        act_bar = QHBoxLayout()
+        self._btn_run_selected = QPushButton("▶ 执行选中")
+        self._btn_run_selected.clicked.connect(self._on_run_selected)
+        act_bar.addWidget(self._btn_run_selected)
+
+        self._btn_delete = QPushButton("🗑 删除选中")
+        self._btn_delete.clicked.connect(self._on_delete_case)
+        act_bar.addWidget(self._btn_delete)
+
+        self._btn_dup = QPushButton("📄 复制选中")
+        self._btn_dup.clicked.connect(self._on_duplicate_case)
+        act_bar.addWidget(self._btn_dup)
+
+        self._btn_export = QPushButton("💾 导出选中")
+        self._btn_export.setToolTip("将选中用例导出为 JSON 文件")
+        self._btn_export.clicked.connect(self._on_export_selected)
+        act_bar.addWidget(self._btn_export)
+
+        act_bar.addStretch()
 
         self._btn_run_all = QPushButton("▶ 执行全部")
         self._btn_run_all.clicked.connect(self._on_run_all)
-        sel_bar.addWidget(self._btn_run_all)
+        act_bar.addWidget(self._btn_run_all)
 
         self._btn_schedule = QPushButton("⏰ 定时执行")
         self._btn_schedule.clicked.connect(self._on_schedule)
-        sel_bar.addWidget(self._btn_schedule)
+        act_bar.addWidget(self._btn_schedule)
 
-        layout.addLayout(sel_bar)
+        layout.addLayout(act_bar)
 
         # ---------- 用例树 + 进度 ----------
         splitter = QSplitter(Qt.Orientation.Vertical)
