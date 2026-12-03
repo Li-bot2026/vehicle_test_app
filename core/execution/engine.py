@@ -109,6 +109,7 @@ class ExecutionEngine:
         self._progress = ExecutionProgress()
 
         # 执行配置
+        self._repeat_count: int = 1
         self._retry_count: int = 2
         self._retry_delay: float = 1.0
         self._batch_interval: float = 0.5
@@ -223,8 +224,11 @@ class ExecutionEngine:
     # ---------- 配置 ----------
 
     def set_config(self, retry_count: int = None, retry_delay: float = None,
-                   batch_interval: float = None, stop_on_failure: bool = None):
+                   batch_interval: float = None, stop_on_failure: bool = None,
+                   repeat_count: int = None):
         """设置执行参数"""
+        if repeat_count is not None:
+            self._repeat_count = max(1, int(repeat_count))
         if retry_count is not None:
             self._retry_count = retry_count
         if retry_delay is not None:
@@ -289,6 +293,12 @@ class ExecutionEngine:
             if len(expanded) > 1:
                 logger.info(f"参数化用例: {case.name} ({len(expanded)} 组参数)")
             expanded_suite_cases.extend(expanded)
+
+        # 按「执行次数」重复展开（每条用例独立跑 N 轮，逐轮计数/统计）
+        expanded_suite_cases = self._expand_repeats(expanded_suite_cases)
+
+        # 让套件统计与落库反映实际执行的每一轮（含参数化/重复副本）
+        suite.test_cases = expanded_suite_cases
 
         # 初始化进度（使用展开后的用例数）
         self._progress = ExecutionProgress(total=len(expanded_suite_cases))
@@ -626,6 +636,35 @@ class ExecutionEngine:
             cases.append(case_copy)
 
         return cases
+
+    def _expand_repeats(self, cases: List[TestCase]) -> List[TestCase]:
+        """
+        按全局「执行次数」把每条用例复制成 N 轮独立副本。
+        repeat_count<=1 时原样返回；否则每轮使用唯一 case_id（_r{k}）并保留
+        parent_id 指向原用例，名称追加「（第k/N次）」，使进度/统计/落库逐轮计数。
+        与参数化展开正交：先展开参数，再对每个参数副本重复 N 轮。
+        """
+        n = max(1, int(self._repeat_count))
+        if n <= 1 or not cases:
+            return cases
+
+        repeated: List[TestCase] = []
+        for case in cases:
+            base_id = case.case_id
+            base_name = case.name
+            base_parent = case.parent_id or case.case_id
+            for k in range(1, n + 1):
+                # 每轮都从原始用例深拷贝，避免副本间相互污染
+                run = TestCase.from_dict(case.to_dict())
+                run.case_id = f"{base_id}_r{k}"
+                run.parent_id = base_parent
+                run.name = f"{base_name}（第{k}/{n}次）"
+                # 重置上一轮状态，确保每轮独立判定
+                run.status = TestStatus.PENDING
+                run.duration = 0.0
+                repeated.append(run)
+        logger.info(f"执行次数: {n}（{len(cases)} 条用例 → {len(repeated)} 轮）")
+        return repeated
 
     def _execute_step(self, case_id: str, step: TestStep,
                       step_idx: int, case: TestCase = None) -> bool:

@@ -63,6 +63,7 @@ class MainWindow(QMainWindow):
         self._db = TestDatabase(str(Path.home() / ".vehicle_test_app" / "test_results.db"))
         self._exec_engine = ExecutionEngine(self._device_mgr)
         self._runner = TestRunner(self._exec_engine, self._device_mgr)
+        self._sync_execution_config()
         self._report_gen = ReportGenerator()
         self._adb_screen_dlg = None
 
@@ -826,15 +827,21 @@ class MainWindow(QMainWindow):
         if dlg.exec():
             # 配置已保存，同步执行引擎参数
             cfg = self._config_mgr.config
-            self._exec_engine.set_config(
-                retry_count=cfg.execution.retry_count,
-                retry_delay=cfg.execution.retry_delay,
-                batch_interval=cfg.execution.batch_interval,
-                stop_on_failure=cfg.execution.stop_on_failure,
-            )
+            self._sync_execution_config()
             self._ai.refresh_config(cfg.ai)
             self._sync_ai_actions()
             self._status_label.setText("偏好设置已生效")
+
+    def _sync_execution_config(self):
+        """把持久化的执行参数（含执行次数）同步到执行引擎"""
+        ex = self._config_mgr.config.execution
+        self._exec_engine.set_config(
+            repeat_count=getattr(ex, "repeat_count", 1),
+            retry_count=ex.retry_count,
+            retry_delay=ex.retry_delay,
+            batch_interval=ex.batch_interval,
+            stop_on_failure=ex.stop_on_failure,
+        )
 
     def _on_about(self):
         QMessageBox.about(

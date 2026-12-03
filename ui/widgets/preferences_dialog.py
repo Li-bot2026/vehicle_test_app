@@ -46,6 +46,11 @@ class PreferencesDialog(QDialog):
         exec_page = QWidget()
         exec_form = QFormLayout(exec_page)
 
+        self._repeat_spin = QSpinBox()
+        self._repeat_spin.setRange(1, 100)
+        self._repeat_spin.setToolTip("每条用例重复执行的轮数（1 表示只跑一次）")
+        exec_form.addRow("执行次数:", self._repeat_spin)
+
         self._retry_spin = QSpinBox()
         self._retry_spin.setRange(0, 10)
         self._retry_spin.setToolTip("用例失败后自动重试的次数")
@@ -264,6 +269,7 @@ class PreferencesDialog(QDialog):
         """从配置加载到表单"""
         cfg = self._cm.config
         exec_cfg = cfg.execution
+        self._repeat_spin.setValue(getattr(exec_cfg, "repeat_count", 1))
         self._retry_spin.setValue(exec_cfg.retry_count)
         self._retry_delay.setValue(exec_cfg.retry_delay)
         self._step_timeout.setValue(exec_cfg.step_timeout)
@@ -306,6 +312,7 @@ class PreferencesDialog(QDialog):
         """保存表单到配置"""
         cfg = self._cm.config
 
+        cfg.execution.repeat_count = self._repeat_spin.value()
         cfg.execution.retry_count = self._retry_spin.value()
         cfg.execution.retry_delay = self._retry_delay.value()
         cfg.execution.step_timeout = self._step_timeout.value()

@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (
     QPushButton, QTreeWidget, QTreeWidgetItem,
     QHeaderView, QComboBox, QLineEdit, QGroupBox,
     QProgressBar, QSplitter, QTextEdit, QMenu,
-    QMessageBox, QFileDialog, QAbstractItemView, QCheckBox
+    QMessageBox, QFileDialog, QAbstractItemView, QCheckBox, QSpinBox
 )
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QFont
@@ -128,6 +128,19 @@ class TestPanel(QWidget):
         sel_bar.addWidget(self._btn_export)
 
         sel_bar.addStretch()
+
+        # 执行次数：每条用例重复跑 N 轮（即时生效并持久化）
+        sel_bar.addWidget(QLabel("执行次数:"))
+        self._repeat_spin = QSpinBox()
+        self._repeat_spin.setRange(1, 100)
+        self._repeat_spin.setFixedWidth(56)
+        self._repeat_spin.setToolTip("每条用例重复执行的轮数（1 表示只跑一次）")
+        from config.settings import ConfigManager
+        self._cm = ConfigManager()
+        self._repeat_spin.setValue(getattr(self._cm.config.execution, "repeat_count", 1))
+        self._repeat_spin.valueChanged.connect(self._on_repeat_changed)
+        sel_bar.addWidget(self._repeat_spin)
+        sel_bar.addSpacing(10)
 
         self._btn_run_all = QPushButton("▶ 执行全部")
         self._btn_run_all.clicked.connect(self._on_run_all)
@@ -545,6 +558,13 @@ class TestPanel(QWidget):
 
     def _on_filter_changed(self):
         self.refresh()
+
+    def _on_repeat_changed(self, value: int):
+        """执行次数变更：持久化并即时同步到执行引擎"""
+        value = max(1, int(value))
+        self._cm.config.execution.repeat_count = value
+        self._cm.save()
+        self._engine.set_config(repeat_count=value)
 
     def _on_run_all(self):
         suite = self.get_current_suite()

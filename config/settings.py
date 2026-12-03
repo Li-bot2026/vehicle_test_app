@@ -66,6 +66,7 @@ class ADBConfig:
 @dataclass
 class ExecutionConfig:
     """测试执行配置"""
+    repeat_count: int = 1               # 每条用例执行次数（重复跑 N 轮）
     retry_count: int = 2                # 失败自动重试次数
     retry_delay: float = 1.0            # 重试间隔（秒）
     step_timeout: float = 30.0          # 单步超时（秒）
