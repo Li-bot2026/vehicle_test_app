@@ -587,13 +587,23 @@ class TestRunner:
                 # 可能正处于界面切换，继续按文字等待
                 logger.debug(f"画布定位未成功，继续文字匹配：{canvas_msg}")
 
+            exact = str(step.params.get("match", "contains")) == "exact"
+            # 快速路径：控件树读不到目标文字时优先复用已学习坐标，
+            # 避免为一个不存在的标签空等满超时（重复执行提速关键）
+            if not canvas and nodes and not find_nodes(nodes, text, exact=exact):
+                okf, msgf = self._tap_learned_coord(device, text)
+                if okf:
+                    step.actual = msgf
+                    return True
+
             ok, message = device.find_and_tap(
                 text,
                 timeout=min(max(3.0, float(step.timeout or 10.0)), 20.0),
                 index=int(step.params.get("index", 0) or 0),
                 long_press=bool(step.params.get("long_press", False)),
-                exact=str(step.params.get("match", "contains")) == "exact",
+                exact=exact,
                 cancel=self._engine.checkpoint,
+                initial_nodes=nodes,
             )
             if ok:
                 step.actual = message
@@ -1281,6 +1291,23 @@ class TestRunner:
             "OCR 未识别到目标。可在 ~/.vehicle_test_app/ui_methods.yaml "
             "里为该目标补充坐标，下次执行直接复用"
         )
+
+    def _tap_learned_coord(self, device, target: str):
+        """仅复用已学习坐标的快速点击（不做视觉/OCR），返回 (ok, msg)"""
+        try:
+            from ..ai.ui_memory import lookup
+            size = device.get_screen_size(use_cache=True)
+            package = self._foreground_package(device)
+            cached = lookup(package, size, target)
+        except Exception as e:
+            logger.debug(f"快速路径记忆查询失败: {e}")
+            return False, ""
+        if not cached:
+            return False, ""
+        cx, cy = cached
+        if device.input_tap(cx, cy):
+            return True, f"复用已学习坐标「{target}」({cx},{cy})"
+        return False, f"复用坐标「{target}」({cx},{cy}) 后点击注入失败"
 
     def _tap_target(self, device, target: str):
         """按 文字/描述 → resource-id 语义 → 画布兜底 的顺序点击一个目标"""

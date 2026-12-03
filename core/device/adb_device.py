@@ -656,9 +656,11 @@ class ADBDevice(BaseDevice):
     def find_and_tap(self, text: str, timeout: float = 10.0,
                      index: int = 0, long_press: bool = False,
                      exact: bool = False,
-                     cancel: Optional[Callable[[], bool]] = None
+                     cancel: Optional[Callable[[], bool]] = None,
+                     initial_nodes: Optional[List] = None
                      ) -> Tuple[bool, str]:
-        """按界面文字查找控件并点击（不依赖写死坐标）"""
+        """按界面文字查找控件并点击（不依赖写死坐标）。
+        initial_nodes: 调用方刚抓取的控件树，首轮复用省去一次 dump。"""
         text = (text or "").strip()
         if not text:
             return False, "点击文字为空"
@@ -667,11 +669,13 @@ class ADBDevice(BaseDevice):
         visible = []
         surface_hits = 0
         tried_synonyms = set()
-        
+        pending_nodes = initial_nodes
+
         while True:
             if cancel is not None and cancel():
                 return False, "执行已被用户停止"
-            nodes = self.dump_ui()
+            nodes = pending_nodes if pending_nodes is not None else self.dump_ui()
+            pending_nodes = None
             visible = visible_texts(nodes, 15)
             matches = dedupe_nodes(find_nodes(nodes, text, exact=exact))
             if matches:
