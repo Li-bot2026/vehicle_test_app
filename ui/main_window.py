@@ -35,6 +35,7 @@ from .panels.can_monitor_panel import CANMonitorPanel
 from .panels.monkey_panel import MonkeyPanel
 from .panels.logcat_panel import LogcatPanel
 from .panels.frame_panel import FramePanel
+from .panels.incident_panel import IncidentPanel
 from .widgets.execution_view import ExecutionView
 
 
@@ -172,6 +173,9 @@ class MainWindow(QMainWindow):
         self._tabs.addTab(self._logcat_panel, "📜 Logcat 日志")
         self._frame_panel = FramePanel()
         self._tabs.addTab(self._frame_panel, "🎞 掉帧监控")
+        self._incident_panel = IncidentPanel()
+        self._incident_panel.set_sources(self._frame_panel, self._logcat_panel)
+        self._tabs.addTab(self._incident_panel, "🩺 问题诊断")
 
         splitter.addWidget(self._tabs)
         splitter.setStretchFactor(0, 0)
@@ -747,6 +751,7 @@ class MainWindow(QMainWindow):
             self._monkey_panel.set_adb_device(device)
             self._logcat_panel.set_adb_device(device)
             self._frame_panel.set_adb_device(device)
+            self._incident_panel.set_adb_device(device)
 
     def _on_panel_device_disconnected(self, device_id: str):
         """设备断开后清理"""
@@ -759,6 +764,9 @@ class MainWindow(QMainWindow):
         current = getattr(self._frame_panel, "_adb_device", None)
         if current is not None and current.device_id == device_id:
             self._frame_panel.set_adb_device(None)
+        current = getattr(self._incident_panel, "_adb_device", None)
+        if current is not None and current.device_id == device_id:
+            self._incident_panel.set_adb_device(None)
 
     def _find_adb_device(self):
         """查找第一个已连接的 ADB 设备"""
