@@ -9,6 +9,7 @@
 """
 
 import time
+from pathlib import Path
 from typing import List, Optional
 
 from PyQt6.QtWidgets import (
@@ -26,6 +27,11 @@ from core.analysis.incident import (
     Incident, Remedy, align_incidents, one_click_plan, execute_plan, execute_remedy,
 )
 from core.analysis.defect import capture_evidence, submit_defect
+from core.analysis.closure import (
+    ClosureRecord, verify_remediation, load_records, save_record, get_record,
+    render_closure_report,
+)
+from core.analysis.incident import log_ts_to_epoch
 from config.settings import ConfigManager
 from ui.styles.theme import Tokens as T
 
@@ -145,6 +151,9 @@ class IncidentPanel(QWidget):
         self._capture_worker: Optional[_CaptureWorker] = None
         self._submit_worker: Optional[_SubmitWorker] = None
         self._signature = None
+        self._incident_cache = {}
+        self._fix_incident = None
+        self._fix_key = ""
         self._init_ui()
         self._poll_timer = QTimer(self)
         self._poll_timer.setInterval(1000)
@@ -268,6 +277,20 @@ class IncidentPanel(QWidget):
         self._submit_btn.clicked.connect(self._submit_defect)
         fix_row.addWidget(self._submit_btn, 1)
         fl.addLayout(fix_row)
+        closure_row = QHBoxLayout()
+        closure_row.setSpacing(8)
+        self._verify_btn = QPushButton("🔁 闭环验证（复测确认）")
+        self._verify_btn.setEnabled(False)
+        self._verify_btn.clicked.connect(self._manual_verify)
+        closure_row.addWidget(self._verify_btn)
+        self._records_btn = QPushButton("闭环记录")
+        self._records_btn.clicked.connect(self._show_records)
+        closure_row.addWidget(self._records_btn)
+        self._export_closure_btn = QPushButton("导出闭环报告")
+        self._export_closure_btn.clicked.connect(self._export_closure)
+        closure_row.addWidget(self._export_closure_btn)
+        closure_row.addStretch()
+        fl.addLayout(closure_row)
         self._remedy_box = QVBoxLayout()
         self._remedy_box.setSpacing(6)
         fl.addLayout(self._remedy_box)
@@ -311,16 +334,22 @@ class IncidentPanel(QWidget):
         self._signature = None
         self._poll()
 
-    def _poll(self):
+    def _snapshots(self):
         frames = []
         entries = []
         if self._frame_panel is not None and getattr(self._frame_panel, "_monitor", None):
             frames = self._frame_panel._monitor.snapshot()
         if self._logcat_panel is not None and getattr(self._logcat_panel, "_monitor", None):
             entries = self._logcat_panel._monitor.snapshot()
+        return frames, entries
+
+    def _poll(self):
+        frames, entries = self._snapshots()
         if not frames and not entries:
             return
         incidents = align_incidents(frames, entries, window=self._window_spin.value())
+        self._incident_cache = {
+            ClosureRecord.make_key(i.wall_time, i.kind): i for i in incidents}
         sig = tuple((round(i.wall_time, 3), i.kind, i.title) for i in incidents)
         if sig == self._signature:
             return
@@ -422,6 +451,7 @@ class IncidentPanel(QWidget):
         submitting = ((self._capture_worker is not None and self._capture_worker.isRunning())
                       or (self._submit_worker is not None and self._submit_worker.isRunning()))
         self._submit_btn.setEnabled(has and not submitting)
+        self._verify_btn.setEnabled(has and not busy and not submitting)
 
     def _confirm(self, plan: List[Remedy], title: str) -> bool:
         detail = "\n".join(
@@ -457,6 +487,7 @@ class IncidentPanel(QWidget):
         self._start_worker(plan, inc.package)
 
     def _start_worker(self, plan: List[Remedy], package: str):
+        self._fix_incident = self._current()
         self._result_view.setPlainText("执行中…\n" + "\n".join(
             f"[{r.label}] " + "; ".join(r.commands) for r in plan))
         self._worker = _FixWorker(self._adb_device, plan, package, self)
@@ -476,6 +507,17 @@ class IncidentPanel(QWidget):
         self._status_label.setText(f"修复执行完成：{ok}/{len(results)} 成功")
         self._worker = None
         self._update_fix_enabled()
+        # 闭环：归档修复动作，稍后自动复测确认
+        inc = self._fix_incident
+        if inc is not None:
+            key = ClosureRecord.make_key(inc.wall_time, inc.kind)
+            rec = ClosureRecord(
+                key=key, wall_time=inc.wall_time, kind=inc.kind, title=inc.title,
+                severity=inc.severity, package=inc.package, status="remediated",
+                remedies=[r.get("remedy", "") for r in results], fix_time=time.time())
+            save_record(rec)
+            self._fix_key = key
+            QTimer.singleShot(3000, lambda k=key: self._reverify(k))
 
     # ---------- 缺陷提交 ----------
 
@@ -551,3 +593,79 @@ class IncidentPanel(QWidget):
         self._status_label.setText(
             f"缺陷提交{'成功' if ok else '失败'}：{result.get('message', '')}")
         self._update_fix_enabled()
+        # 闭环：把缺陷链接归档；若已复测缓解则标记 closed
+        if ok:
+            inc = self._current()
+            key = self._fix_key or (ClosureRecord.make_key(inc.wall_time, inc.kind)
+                                   if inc else "")
+            d = get_record(key)
+            if d:
+                rec = ClosureRecord(**d)
+                rec.defect_url = result.get("url", "")
+                rec.defect_key = result.get("key", "")
+                if (rec.verification or {}).get("verdict") == "已缓解":
+                    rec.status = "closed"
+                save_record(rec)
+
+    # ---------- 闭环验证 ----------
+
+    def _reverify(self, key: str):
+        d = get_record(key)
+        inc = self._incident_cache.get(key)
+        if d is None or inc is None:
+            return
+        fix_time = d.get("fix_time", 0.0)
+        frames, entries = self._snapshots()
+        post_frames = [s for s in frames if s.wall_time > fix_time]
+        post_entries = [e for e in entries
+                        if (log_ts_to_epoch(e.timestamp) or 0.0) > fix_time]
+        v = verify_remediation(inc, post_frames, post_entries)
+        rec = ClosureRecord(**d)
+        rec.verification = v
+        if v["verdict"] in ("已缓解", "部分缓解"):
+            rec.status = "verified"
+        save_record(rec)
+        self._result_view.appendPlainText(
+            f"\n[闭环复测] {v['verdict']}：{v['note']}")
+        self._status_label.setText(f"闭环复测：{v['verdict']}")
+
+    def _manual_verify(self):
+        inc = self._current()
+        if inc is None:
+            return
+        key = ClosureRecord.make_key(inc.wall_time, inc.kind)
+        d = get_record(key)
+        if d is None:
+            rec = ClosureRecord(key=key, wall_time=inc.wall_time, kind=inc.kind,
+                                title=inc.title, severity=inc.severity,
+                                package=inc.package, status="open",
+                                fix_time=inc.wall_time)
+            save_record(rec)
+        self._reverify(key)
+
+    def _show_records(self):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("闭环验证记录")
+        dlg.setMinimumSize(640, 480)
+        vl = QVBoxLayout(dlg)
+        view = QPlainTextEdit()
+        view.setReadOnly(True)
+        view.setPlainText(render_closure_report(load_records()))
+        vl.addWidget(view)
+        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        btns.rejected.connect(dlg.reject)
+        btns.accepted.connect(dlg.accept)
+        vl.addWidget(btns)
+        dlg.exec()
+
+    def _export_closure(self):
+        from PyQt6.QtWidgets import QFileDialog
+        path, _ = QFileDialog.getSaveFileName(
+            self, "导出闭环报告", "closure_report.md", "Markdown (*.md)")
+        if not path:
+            return
+        try:
+            Path(path).write_text(render_closure_report(load_records()), encoding="utf-8")
+            self._status_label.setText(f"闭环报告已导出：{path}")
+        except Exception as e:
+            QMessageBox.warning(self, "导出失败", str(e))

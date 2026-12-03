@@ -1,6 +1,6 @@
 # 🚗 车机测试应用程序 (Vehicle Head-Unit Test App)
 
-> 车载信息娱乐系统（车机 / IVI）自动化测试工具。支持通过 **串口 / 网络（TCP·UDP）/ ADB** 与车机通信，执行测试用例并生成多格式报告；内置 **AI 助手**（失败诊断、自动修复、自然语言生成用例、智能执行）、**Monkey 随机压力测试**、**Logcat 日志抓取与错误分析**、**掉帧 / 帧率监控**、**问题时间线对齐与一键修复**、**CAN 总线监控** 与 **自学习知识库**。
+> 车载信息娱乐系统（车机 / IVI）自动化测试工具。支持通过 **串口 / 网络（TCP·UDP）/ ADB** 与车机通信，执行测试用例并生成多格式报告；内置 **AI 助手**（失败诊断、自动修复、自然语言生成用例、智能执行）、**Monkey 随机压力测试**、**Logcat 日志抓取与错误分析**、**掉帧 / 帧率监控**、**问题时间线对齐与一键修复**、**闭环验证**、**CAN 总线监控** 与 **自学习知识库**。
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue)](https://www.python.org/)
 [![GUI](https://img.shields.io/badge/GUI-PyQt6-green)](https://www.riverbankcomputing.com/software/pyqt/)
@@ -113,6 +113,8 @@
 - **证据链截图**：提交缺陷时自动 `adb exec-out screencap` 截取问题发生时设备画面，连同环境信息（型号/Android 版本/构建号/应用版本）、对齐日志摘录、渲染指标打包落盘到 `reports/incidents/<事件>/`（screenshot.png / logs.txt / report.md）
 - **结构化缺陷描述**：自动生成 Markdown 描述（问题概述 / 环境 / 现象指标 / 对齐证据时间线 / 根因分析 / 建议修复 / 附件），提交前可预览
 - **一键提交缺陷平台**：📤 一键提交到可配置的缺陷管理平台 —— **GitHub Issues**（截图经 Contents API 上传并在正文引用）、**Jira**（Issue+附件）、**禅道 ZenTao**（Bug+附件）、**通用 Webhook**（JSON 含截图 base64，对接 Tapd/PingCode/自建）；「平台配置」对话框保存平台/地址/令牌/项目，提交前确认预览，返回缺陷编号与链接
+- **闭环验证（复测确认）**：🔁 一键修复后自动归档修复动作，并在数秒后采集修复后的新掉帧采样/新日志做复测对比，给出 **已缓解 / 部分缓解 / 未缓解 / 无法判定** 结论（掉帧率降幅 + FPS 恢复 + 是否新增严重日志）；也可随时手动「闭环验证」，补齐「检测→诊断→修复→复测确认」闭环
+- **闭环记录归档**：每次问题的修复动作、复测结论、缺陷链接持久化到 `reports/incidents/closure.json`（open→remediated→verified→closed 状态流转）；「闭环记录」对话框查看汇总，「导出闭环报告」导出 Markdown；缺陷提交成功且复测已缓解时自动标记 closed
 
 ### 10. CAN 总线监控
 - **DBC 解析**：加载 DBC 文件，按信号定义解析报文
@@ -193,7 +195,8 @@ vehicle_test_app/
 │   │   └── virtual_can.py           # 虚拟 CAN 总线（无硬件时模拟）
 │   ├── analysis/
 │   │   ├── incident.py              # 问题时间线对齐 / 解决方案 / 一键修复
-│   │   └── defect.py                # 缺陷证据链 / 一键提交缺陷平台
+│   │   ├── defect.py                # 缺陷证据链 / 一键提交缺陷平台
+│   │   └── closure.py               # 闭环验证（复测确认）/ 闭环记录归档 / 闭环报告
 │   ├── testcase/
 │   │   ├── model.py                 # 数据模型（TestCase/TestSuite/TestStep）
 │   │   ├── parser.py                # 用例解析器（YAML/JSON/CSV/Excel）
@@ -422,9 +425,10 @@ python main.py --cli \
 3. 调整「关联窗口」控制掉帧与日志的时间关联范围；左侧选择问题事件
 4. 右侧查看根因解释与对齐证据（掉帧指标 + 同窗口日志原文）
 5. 点击「⚡ 一键修复」执行推荐动作链，或单项「执行」；确认框会列出将运行的 ADB 命令与风险
-6. 「执行结果」区逐条回显命令成功/失败，可据此复测验证
+6. 「执行结果」区逐条回显命令成功/失败；修复后自动复测确认（🔁 闭环验证），给出已缓解/部分缓解/未缓解/无法判定结论
 7. 「平台配置」选择缺陷平台（GitHub/Jira/禅道/Webhook）并填写地址/令牌/项目
 8. 选中问题后点「📤 提交缺陷」：自动截屏+生成描述→预览确认→一键提交，返回缺陷编号与链接；证据同时保存到 `reports/incidents/`
+9. 「闭环记录」查看历次问题的修复动作/复测结论/缺陷链接汇总；「导出闭环报告」导出 Markdown 归档（`reports/incidents/closure.json` 为数据源）
 
 ### 10. 使用 AI 助手
 1. 工具栏「🤖 AI 助手」或菜单「AI → AI 测试助手」
