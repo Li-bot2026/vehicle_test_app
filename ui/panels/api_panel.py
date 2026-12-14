@@ -242,8 +242,8 @@ class ApiPanel(QWidget):
 
     def _init_ui(self):
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 8, 10, 6)
-        layout.setSpacing(8)
+        layout.setContentsMargins(14, 12, 14, 10)
+        layout.setSpacing(10)
 
         # ----- 顶部栏：环境选择（左） + 集合执行（右） -----
         bar = QHBoxLayout()
@@ -279,7 +279,7 @@ class ApiPanel(QWidget):
         # 窗口变窄时先各自保底，别让集合树被挤到只剩图标
         tree_pane.setMinimumWidth(210)
         editor_pane.setMinimumWidth(470)
-        resp_pane.setMinimumWidth(330)
+        resp_pane.setMinimumWidth(360)
         splitter.addWidget(tree_pane)
         splitter.addWidget(editor_pane)
         splitter.addWidget(resp_pane)
@@ -309,13 +309,13 @@ class ApiPanel(QWidget):
         self._search.setClearButtonEnabled(True)
         self._search.textChanged.connect(self._filter_tree)
         head.addWidget(self._search, 1)
-        btn_new = QPushButton("＋")
-        btn_new.setFixedWidth(30)
+        btn_new = QPushButton("新建")
+        btn_new.setMinimumWidth(52)
         btn_new.setToolTip("新建集合 / 新建请求")
         btn_new.clicked.connect(self._create_menu)
         head.addWidget(btn_new)
-        btn_more = QPushButton("⋯")
-        btn_more.setFixedWidth(30)
+        btn_more = QPushButton("更多")
+        btn_more.setMinimumWidth(52)
         btn_more.setToolTip("导入 cURL / 导入 Postman / 导出 JSON / 刷新")
         btn_more.clicked.connect(self._more_menu)
         head.addWidget(btn_more)
@@ -325,8 +325,15 @@ class ApiPanel(QWidget):
         self._tree.setColumnCount(3)
         self._tree.setHeaderLabels(["名称", "方法", "结果"])
         self._tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self._tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        self._tree.header().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        # 方法/结果给固定窄宽度：内容只有 GET/POST/WS 和几个字，
+        # 按内容自适应反而撑出横向滚动条，把名称列挤没
+        self._tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
+        self._tree.header().setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
+        self._tree.header().setMinimumSectionSize(40)
+        self._tree.header().setStretchLastSection(False)
+        self._tree.setColumnWidth(1, 52)
+        self._tree.setColumnWidth(2, 56)
+        self._tree.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._tree.setRootIsDecorated(True)
         self._tree.setUniformRowHeights(True)
@@ -391,8 +398,8 @@ class ApiPanel(QWidget):
             f" QFrame#apiCard QLabel {{ background: transparent; }}"
         )
         lay = QVBoxLayout(frame)
-        lay.setContentsMargins(12, 10, 12, 12)
-        lay.setSpacing(8)
+        lay.setContentsMargins(16, 14, 16, 16)
+        lay.setSpacing(10)
         head = QLabel(title)
         head.setStyleSheet("font-weight: bold; font-size: 10.5pt;")
         lay.addWidget(head)
@@ -410,6 +417,7 @@ class ApiPanel(QWidget):
         card, box = self._card("请求", "URL 支持 {{变量}} 占位符，取自左上角所选环境")
         grid = QGridLayout(box)
         grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(10)
         grid.setHorizontalSpacing(6)
         grid.setVerticalSpacing(8)
 
@@ -461,14 +469,14 @@ class ApiPanel(QWidget):
 
         # 第 2 行：执行参数（左） + 用例打通（右）
         opts = QHBoxLayout()
-        opts.setSpacing(8)
+        opts.setSpacing(10)
         opts.addWidget(QLabel("超时"))
         self._timeout_spin = QDoubleSpinBox()
         self._timeout_spin.setRange(0.5, 300.0)
         self._timeout_spin.setDecimals(1)
         self._timeout_spin.setValue(10.0)
         self._timeout_spin.setSuffix(" 秒")
-        self._timeout_spin.setFixedWidth(86)
+        self._timeout_spin.setFixedWidth(104)
         opts.addWidget(self._timeout_spin)
         self._verify_chk = QCheckBox("校验证书")
         self._verify_chk.setToolTip("内网自签证书可取消勾选（仅建议测试环境）")
@@ -477,9 +485,10 @@ class ApiPanel(QWidget):
         self._redirect_chk.setChecked(True)
         opts.addWidget(self._redirect_chk)
         opts.addStretch()
-        # 窄窗口下这一行放不下两个长按钮，收进「⋯」菜单，避免文字叠在一起
-        btn_more_opts = QPushButton("⋯")
-        btn_more_opts.setFixedWidth(30)
+        # 窄窗口下这一行放不下两个长按钮，收进「更多」菜单，避免文字叠在一起
+        # （⋯ 这类符号在部分字体下渲染成空框，这里统一用文字）
+        btn_more_opts = QPushButton("更多")
+        btn_more_opts.setMinimumWidth(52)
         btn_more_opts.setToolTip("清空上下文 / 存为用例步骤")
         opts_menu = QMenu(btn_more_opts)
         act_clear_ctx = opts_menu.addAction("清空上下文变量")
@@ -505,13 +514,13 @@ class ApiPanel(QWidget):
         self._tabs.addTab(self._with_toolbar(
             self._params,
             ("添加参数", lambda: self._params.add_row()),
-            ("删除选中", lambda: self._del_rows(self._params))), "Params")
+            ("删除选中", lambda: self._del_rows(self._params))), "参数")
 
         self._headers = _KvTable("请求头", "值")
         self._tabs.addTab(self._with_toolbar(
             self._headers,
             ("添加请求头", lambda: self._headers.add_row()),
-            ("删除选中", lambda: self._del_rows(self._headers))), "Headers")
+            ("删除选中", lambda: self._del_rows(self._headers))), "请求头")
 
         body_page = QWidget()
         body_grid = QGridLayout(body_page)
@@ -527,7 +536,7 @@ class ApiPanel(QWidget):
         self._body_input = QPlainTextEdit()
         self._body_input.setPlaceholderText('{"keyword": "晴天"}  或原始文本')
         body_grid.addWidget(self._body_input, 1, 0, 1, 4)
-        self._tabs.addTab(body_page, "Body")
+        self._tabs.addTab(body_page, "请求体")
 
         auth_page = QWidget()
         auth_grid = QGridLayout(auth_page)
@@ -545,7 +554,7 @@ class ApiPanel(QWidget):
         self._auth_b.setPlaceholderText("basic 密码 / apikey 的值")
         auth_grid.addWidget(self._auth_b, 2, 1, 1, 2)
         auth_grid.setColumnStretch(1, 1)
-        self._tabs.addTab(auth_page, "Auth")
+        self._tabs.addTab(auth_page, "鉴权")
 
         self._asserts = QTableWidget(0, 4)
         self._asserts.setHorizontalHeaderLabels(["类型", "路径 / 名称", "操作", "期望值"])
@@ -592,7 +601,7 @@ class ApiPanel(QWidget):
         self._ws_count.setRange(1, 100)
         ws_grid.addWidget(self._ws_count, 5, 1)
         ws_grid.setColumnStretch(1, 1)
-        self._tabs.addTab(ws_page, "WebSocket")
+        self._tabs.addTab(ws_page, "WS")
 
         return card
 
@@ -637,7 +646,7 @@ class ApiPanel(QWidget):
         lay.setSpacing(8)
 
         metrics = QHBoxLayout()
-        metrics.setSpacing(6)
+        metrics.setSpacing(8)
         self._lbl_status = self._chip("待发送")
         self._lbl_ms = self._chip("— ms")
         self._lbl_size = self._chip("— B")
@@ -660,11 +669,11 @@ class ApiPanel(QWidget):
         self._resp_asserts.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self._resp_asserts.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
         self._resp_asserts.verticalHeader().setVisible(False)
-        self._resp_tabs.addTab(self._resp_asserts, "断言结果")
+        self._resp_tabs.addTab(self._resp_asserts, "断言")
 
         self._resp_vars = QPlainTextEdit()
         self._resp_vars.setReadOnly(True)
-        self._resp_tabs.addTab(self._resp_vars, "上下文变量")
+        self._resp_tabs.addTab(self._resp_vars, "变量")
 
         self._history = QTableWidget(0, 6)
         self._history.setHorizontalHeaderLabels(["时间", "请求", "状态", "耗时", "大小", "结果"])
@@ -724,6 +733,7 @@ class ApiPanel(QWidget):
             for req in self._store.list_requests(col["id"]):
                 label = "WS" if str(req.get("kind", "http")).lower() == "ws" else req["method"]
                 sub = QTreeWidgetItem(item, [req["name"], label, req.get("_last", "") or ""])
+                sub.setToolTip(0, f"{req['name']}  [{label}]")
                 sub.setData(0, Qt.ItemDataRole.UserRole, ("request", req["id"]))
                 color = "#00838f" if label == "WS" else _METHOD_COLORS.get(label)
                 if color:

@@ -170,16 +170,26 @@ class MainWindow(QMainWindow):
         self._can_monitor_panel = CANMonitorPanel()
         self._tabs.addTab(self._can_monitor_panel, "🔌 CAN 监控")
         self._monkey_panel = MonkeyPanel()
-        self._tabs.addTab(self._monkey_panel, "🐒 Monkey 测试")
+        self._tabs.addTab(self._monkey_panel, "🐒 Monkey")
         self._logcat_panel = LogcatPanel(ai_client=self._ai.client)
-        self._tabs.addTab(self._logcat_panel, "📜 Logcat 日志")
+        self._tabs.addTab(self._logcat_panel, "📜 Logcat")
         self._frame_panel = FramePanel()
-        self._tabs.addTab(self._frame_panel, "🎞 掉帧监控")
+        self._tabs.addTab(self._frame_panel, "🎞 掉帧")
         self._incident_panel = IncidentPanel()
         self._incident_panel.set_sources(self._frame_panel, self._logcat_panel)
-        self._tabs.addTab(self._incident_panel, "🩺 问题诊断")
+        self._tabs.addTab(self._incident_panel, "🩺 诊断")
         self._api_panel = ApiPanel(db=self._db)
-        self._tabs.addTab(self._api_panel, "🔌 接口测试")
+        self._tabs.addTab(self._api_panel, "🧪 接口测试")
+        # 标签多达 10 个，沿用全局 padding 会在常见窗口宽度下挤出滚动箭头；
+        # 这里只收紧顶部标签栏的字距/内边距，面板内的分页栏仍用全局样式
+        self._tabs.tabBar().setStyleSheet(
+            "QTabBar::tab { padding: 7px 9px; margin-right: 2px; }")
+        # 短标签 + 悬停提示补全全称
+        self._tabs.setTabToolTip(5, "Monkey 测试")
+        self._tabs.setTabToolTip(6, "Logcat 日志")
+        self._tabs.setTabToolTip(7, "掉帧监控")
+        self._tabs.setTabToolTip(8, "问题诊断")
+        self._tabs.setTabToolTip(9, "接口测试")
 
         splitter.addWidget(self._tabs)
         splitter.setStretchFactor(0, 0)

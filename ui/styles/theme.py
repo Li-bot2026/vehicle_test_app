@@ -203,8 +203,8 @@ def _build_qss() -> str:
         background-color: transparent;
         color: {T.TEXT_SECONDARY};
         border: none;
-        padding: 10px 20px;
-        margin-right: 2px;
+        padding: 8px 13px;
+        margin-right: 1px;
         border-bottom: 2px solid transparent;
         font-size: {T.FONT_SIZE}pt;
     }}
