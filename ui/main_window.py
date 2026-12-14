@@ -26,6 +26,7 @@ from core.execution.engine import ExecutionEngine, ExecutionState
 from core.execution.runner import TestRunner
 from core.reporting.generator import ReportGenerator
 from core.ai.assistant import AIAssistant
+from ui.styles.theme import style_combo_popups
 
 from .panels.connection_panel import ConnectionPanel
 from .panels.test_panel import TestPanel
@@ -190,6 +191,8 @@ class MainWindow(QMainWindow):
         self._tabs.setTabToolTip(7, "掉帧监控")
         self._tabs.setTabToolTip(8, "问题诊断")
         self._tabs.setTabToolTip(9, "接口测试")
+        # 各面板的下拉框（尤其是可编辑的）popup 需要显式上色，否则黑底看不清
+        style_combo_popups(self._tabs)
 
         splitter.addWidget(self._tabs)
         splitter.setStretchFactor(0, 0)

@@ -5,7 +5,7 @@
 调用 ``apply_theme(app)`` 即可一键换肤。
 """
 
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QComboBox
 from PyQt6.QtGui import QFont, QPalette, QColor
 from PyQt6.QtCore import Qt
 
@@ -359,6 +359,30 @@ def _build_qss() -> str:
     QComboBox QAbstractItemView::item {{
         padding: 6px 8px;
         min-height: 24px;
+    }}
+
+    /* 可编辑下拉框的 popup 由 QCompleter 托管，"QComboBox QAbstractItemView"
+       这种后代选择器命中不到它（视图被重新挂到弹窗容器上），Windows 上会
+       渲染成黑底深字。按视图自身类名再兜一次底，保证任何下拉都是浅底深字。 */
+    QComboBoxListView, QCompleter popup {{
+        background-color: {T.SURFACE};
+        color: {T.TEXT_PRIMARY};
+        border: 1px solid {T.BORDER};
+        selection-background-color: {T.PRIMARY_LIGHT};
+        selection-color: {T.PRIMARY};
+        outline: none;
+    }}
+
+    QComboBoxListView::item, QCompleter popup::item {{
+        background-color: transparent;
+        color: {T.TEXT_PRIMARY};
+        padding: 6px 8px;
+        min-height: 24px;
+    }}
+
+    QComboBoxListView::item:selected, QCompleter popup::item:selected {{
+        background-color: {T.PRIMARY_LIGHT};
+        color: {T.PRIMARY};
     }}
 
     QSpinBox::up-button, QDoubleSpinBox::up-button {{
@@ -788,6 +812,47 @@ def _build_palette() -> QPalette:
 # ═══════════════════════════════════════════════════
 #  公共 API
 # ═══════════════════════════════════════════════════
+
+_COMBO_POPUP_QSS = (
+    f"QAbstractItemView {{ background-color: {Tokens.SURFACE};"
+    f" color: {Tokens.TEXT_PRIMARY}; border: 1px solid {Tokens.BORDER};"
+    f" selection-background-color: {Tokens.PRIMARY_LIGHT};"
+    f" selection-color: {Tokens.PRIMARY}; outline: none; }}"
+    f" QAbstractItemView::item {{ background-color: transparent;"
+    f" color: {Tokens.TEXT_PRIMARY}; padding: 6px 8px; min-height: 24px; }}"
+    f" QAbstractItemView::item:selected {{ background-color: {Tokens.PRIMARY_LIGHT};"
+    f" color: {Tokens.PRIMARY}; }}"
+)
+
+
+def style_combo_popups(root):
+    """给 root 之下所有 QComboBox 的下拉视图显式上色（含 root 自身）。
+
+    可编辑下拉框的 popup 由 QCompleter 托管，视图会被重新挂到弹窗容器上，
+    全局 QSS 里的 ``QComboBox QAbstractItemView`` 后代选择器命中不到它，
+    Windows 上就渲染成「黑底 + 深字」，除了当前项以外基本看不清。
+    按类名补的规则在部分环境同样不生效，所以直接往视图自己身上设样式和调色板。
+    """
+    combos = [root] if isinstance(root, QComboBox) else []
+    combos.extend(root.findChildren(QComboBox))
+    for cb in combos:
+        view = cb.view()
+        if view is None:
+            continue
+        view.setStyleSheet(_COMBO_POPUP_QSS)
+        pal = view.palette()
+        pal.setColor(QPalette.ColorRole.Base, QColor(Tokens.SURFACE))
+        pal.setColor(QPalette.ColorRole.Window, QColor(Tokens.SURFACE))
+        pal.setColor(QPalette.ColorRole.AlternateBase, QColor(Tokens.BG))
+        pal.setColor(QPalette.ColorRole.Text, QColor(Tokens.TEXT_PRIMARY))
+        pal.setColor(QPalette.ColorRole.Highlight, QColor(Tokens.PRIMARY_LIGHT))
+        pal.setColor(QPalette.ColorRole.HighlightedText, QColor(Tokens.PRIMARY))
+        view.setPalette(pal)
+        for group in (QPalette.ColorGroup.Disabled,):
+            pal.setColor(group, QPalette.ColorRole.Text, QColor(Tokens.TEXT_SECONDARY))
+        view.setPalette(pal)
+    return combos
+
 
 def apply_theme(app: QApplication):
     """一键应用全局主题（在 app 创建后、窗口显示前调用）"""

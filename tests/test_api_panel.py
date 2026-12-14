@@ -316,3 +316,38 @@ def test_worker_finished_reenables_buttons(panel):
     panel._btn_run_collection.setEnabled(False)
     panel._on_worker_finished()
     assert panel._btn_send.isEnabled() and panel._btn_run_collection.isEnabled()
+
+
+def test_last_result_marks_tree(panel):
+    """集合树的「结果」列要能显示最近一次执行结果（此前一直是空列）"""
+    from core.api.runner import RunResult
+    cid = panel._store.create_collection("标记组")
+    rid = panel._store.create_request(
+        {"collection_id": cid, "name": "健康检查", "method": "GET", "url": "http://a/b"})
+    panel._load_tree()
+
+    def item():
+        for i in range(panel._tree.topLevelItemCount()):
+            top = panel._tree.topLevelItem(i)
+            if top.text(0) == "标记组":
+                return top.child(0)
+        raise AssertionError("树里找不到刚建的请求")
+
+    assert item().text(2) == ""
+    panel._mark_tree_result(RunResult(name="健康检查", ok=True, status=200,
+                                      request={"id": rid}))
+    assert item().text(2) == "✔ 200"
+    panel._mark_tree_result(RunResult(name="健康检查", kind="ws", ok=False,
+                                      request={"id": rid}, ws={}))
+    assert item().text(2) == "✘ 失败"
+    # 刷新树（重新装载条目）后标记仍然保留
+    panel._load_tree()
+    assert item().text(2) == "✘ 失败"
+
+
+def test_combo_popups_are_painted(panel):
+    """可编辑下拉框的 popup 必须显式上色，否则 Windows 上是黑底深字"""
+    for combo in (panel._method_combo, panel._kind_combo, panel._env_combo):
+        sheet = combo.view().styleSheet()
+        assert "background-color" in sheet, f"{combo.objectName() or combo} 的视图没上色"
+        assert "#ffffff" in sheet

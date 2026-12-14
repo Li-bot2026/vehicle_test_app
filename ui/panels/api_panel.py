@@ -27,7 +27,7 @@ from PyQt6.QtWidgets import (
     QAbstractItemView, QMenu, QInputDialog, QFrame,
 )
 
-from ui.styles.theme import Tokens as T
+from ui.styles.theme import Tokens as T, style_combo_popups
 from core.api.client import parse_curl
 from core.api.runner import ApiRunner, RunResult
 from core.api.store import ApiStore
@@ -235,8 +235,10 @@ class ApiPanel(QWidget):
         self._last_result: Optional[RunResult] = None
         self._runner: Optional[ApiRunner] = None
         self._ctx: Dict[str, Any] = {}          # 跨请求上下文（手动连发也能串变量）
+        self._marks: Dict[str, tuple] = {}       # 请求 id → 最近一次结果徽标
         self._init_ui()
         self.refresh()
+        style_combo_popups(self)
 
     # ---------- UI ----------
 
@@ -277,13 +279,13 @@ class ApiPanel(QWidget):
         tree_pane, editor_pane, resp_pane = (
             self._build_tree_panel(), self._build_editor(), self._build_response())
         # 窗口变窄时先各自保底，别让集合树被挤到只剩图标
-        tree_pane.setMinimumWidth(210)
+        tree_pane.setMinimumWidth(240)
         editor_pane.setMinimumWidth(470)
         resp_pane.setMinimumWidth(360)
         splitter.addWidget(tree_pane)
         splitter.addWidget(editor_pane)
         splitter.addWidget(resp_pane)
-        splitter.setSizes([250, 470, 430])
+        splitter.setSizes([270, 470, 420])
         splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 3)
         splitter.setStretchFactor(2, 3)
@@ -322,6 +324,10 @@ class ApiPanel(QWidget):
         lay.addLayout(head)
 
         self._tree = QTreeWidget()
+        # 全局样式给树条目留了 8px 内边距 + 4px 外边距，三列下来名称列几乎没空间，
+        # 这里单独收紧，把宽度还给接口名
+        self._tree.setStyleSheet(
+            "QTreeView::item { padding: 4px 4px; margin: 1px 2px; }")
         self._tree.setColumnCount(3)
         self._tree.setHeaderLabels(["名称", "方法", "结果"])
         self._tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
@@ -331,8 +337,8 @@ class ApiPanel(QWidget):
         self._tree.header().setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
         self._tree.header().setMinimumSectionSize(40)
         self._tree.header().setStretchLastSection(False)
-        self._tree.setColumnWidth(1, 52)
-        self._tree.setColumnWidth(2, 56)
+        self._tree.setColumnWidth(1, 54)
+        self._tree.setColumnWidth(2, 70)
         self._tree.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._tree.setRootIsDecorated(True)
@@ -431,6 +437,10 @@ class ApiPanel(QWidget):
         grid.addWidget(QLabel("协议"), 0, 4)
         self._kind_combo = QComboBox()
         self._kind_combo.addItems(["HTTP", "WebSocket"])
+        self._kind_combo.setToolTip(
+            "HTTP：覆盖 REST/JSON/表单/XML/SOAP/GraphQL（本质都是 HTTP 报文）\n"
+            "WebSocket：连接后按脚本收发消息并断言\n"
+            "gRPC / MQTT 需要额外协议栈依赖，本工具按零依赖原则未实现")
         self._kind_combo.setMinimumWidth(84)
         self._kind_combo.currentIndexChanged.connect(self._on_kind_changed)
         grid.addWidget(self._kind_combo, 0, 5)
@@ -439,6 +449,8 @@ class ApiPanel(QWidget):
         self._method_combo = QComboBox()
         self._method_combo.addItems(_METHODS)
         self._method_combo.setEditable(True)
+        self._method_combo.setToolTip(
+            "常用方法已列出，也可直接输入自定义方法（如 PURGE、PROPFIND）")
         self._method_combo.setFixedWidth(92)
         grid.addWidget(self._method_combo, 1, 0, 1, 2)
         self._url_input = QLineEdit()
@@ -728,11 +740,12 @@ class ApiPanel(QWidget):
 
         def add_collection(col: dict, parent_item):
             item = QTreeWidgetItem(parent_item, [col["name"], "", ""])
+            item.setToolTip(0, col["name"])
             item.setData(0, Qt.ItemDataRole.UserRole, ("collection", col["id"]))
             item.setExpanded(True)
             for req in self._store.list_requests(col["id"]):
                 label = "WS" if str(req.get("kind", "http")).lower() == "ws" else req["method"]
-                sub = QTreeWidgetItem(item, [req["name"], label, req.get("_last", "") or ""])
+                sub = QTreeWidgetItem(item, [req["name"], label, ""])
                 sub.setToolTip(0, f"{req['name']}  [{label}]")
                 sub.setData(0, Qt.ItemDataRole.UserRole, ("request", req["id"]))
                 color = "#00838f" if label == "WS" else _METHOD_COLORS.get(label)
@@ -752,7 +765,34 @@ class ApiPanel(QWidget):
             root.setData(0, Qt.ItemDataRole.UserRole, ("collection", ""))
             for req in orphans:
                 sub = QTreeWidgetItem(root, [req["name"], req["method"], ""])
+                sub.setToolTip(0, f"{req['name']}  [{req['method']}]")
                 sub.setData(0, Qt.ItemDataRole.UserRole, ("request", req["id"]))
+        self._apply_marks()
+
+    def _mark_tree_result(self, result: RunResult):
+        """把最近一次执行结果写进左侧树的「结果」列，一眼看出哪个接口挂了"""
+        if result.kind == "ws":
+            n = len((result.ws or {}).get("messages") or [])
+            label = f"✔ {n}条" if result.ok else "✘ 失败"
+        else:
+            label = f"✔ {result.status}" if result.ok else f"✘ {result.status or '失败'}"
+        key = str(result.request.get("id") or "") or f"name:{result.name}"
+        self._marks[key] = (label, T.SUCCESS if result.ok else T.DANGER)
+        self._apply_marks()
+
+    def _apply_marks(self):
+        def walk(item: QTreeWidgetItem):
+            payload = item.data(0, Qt.ItemDataRole.UserRole)
+            if payload and payload[0] == "request":
+                mark = self._marks.get(payload[1]) or self._marks.get(f"name:{item.text(0)}")
+                if mark:
+                    item.setText(2, mark[0])
+                    item.setForeground(2, QColor(mark[1]))
+            for i in range(item.childCount()):
+                walk(item.child(i))
+
+        for i in range(self._tree.topLevelItemCount()):
+            walk(self._tree.topLevelItem(i))
 
     # ---------- 选择与编辑 ----------
 
@@ -1074,6 +1114,7 @@ class ApiPanel(QWidget):
             return
         self._last_result = result
         self._render_result(result)
+        self._mark_tree_result(result)
         self._load_history()
         self._status.setText(f"{result.name}：{result.message()}")
 
@@ -1155,6 +1196,8 @@ class ApiPanel(QWidget):
         self._set_chip(self._lbl_status, f"集合 {ok}/{len(results)}",
                        T.SUCCESS if ok == len(results) else T.DANGER)
         self._status.setText(f"集合执行完成：{ok}/{len(results)} 通过")
+        for res in results:                      # 逐个标到左侧树，定位失败接口
+            self._mark_tree_result(res)
         summary = ["# 接口集合执行结果", ""]
         for idx, res in enumerate(results, start=1):
             summary.append(f"{idx}. {'✔' if res.ok else '✘'} {res.name} — {res.message()}")
