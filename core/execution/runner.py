@@ -158,6 +158,8 @@ class TestRunner:
             StepType.SEND_NETWORK: self._handle_send_network,
             StepType.SEND_ADB: self._handle_send_adb,
             StepType.SEND_CAN: self._handle_send_can,
+            StepType.API_REQUEST: self._handle_api_request,
+            StepType.API_WS: self._handle_api_ws,
             StepType.WAIT: self._handle_wait,
             StepType.WAIT_SIGNAL: self._handle_wait_signal,
             StepType.WAIT_CAN: self._handle_wait_can,
@@ -278,6 +280,97 @@ class TestRunner:
         except Exception as e:
             step.error_message = f"CAN 发送异常：{e}"
             return False
+
+    # ---------- 接口测试处理器 ----------
+
+    def _api_runner(self, step: TestStep, params: dict):
+        """按步骤参数选择环境，并复用同一用例内的变量上下文"""
+        from core.api import ApiRunner
+        from core.api.store import ApiStore
+
+        store = ApiStore()
+        env_name = str(params.get("env") or "").strip()
+        envs = store.list_environments()
+        env = next((e for e in envs if e["name"] == env_name), None) if env_name \
+            else (store.default_environment() or {})
+
+        case = getattr(self._engine, "_current_case", None)
+        ctx = getattr(case, "_api_ctx", None) if case is not None else None
+        if ctx is None:
+            ctx = {}
+            if case is not None:
+                try:
+                    setattr(case, "_api_ctx", ctx)
+                except Exception:
+                    pass
+        return ApiRunner(env=env.get("variables") or {}, context=ctx,
+                         store=store, env_name=env.get("name", ""))
+
+    def _api_definition(self, params: dict) -> dict:
+        """支持直接内联参数，或用 request_id 引用接口库里已保存的请求"""
+        from core.api.store import ApiStore
+
+        rid = str(params.get("request_id") or "").strip()
+        base = dict(ApiStore().get_request(rid) or {}) if rid else {}
+        for key in ("name", "method", "url", "headers", "query", "body", "body_type",
+                    "auth", "timeout", "verify", "follow_redirects", "assertions",
+                    "extract", "kind", "messages", "expect"):
+            if params.get(key) not in (None, "", {}, []):
+                base[key] = params[key]
+        base.setdefault("method", "GET")
+        base.setdefault("timeout", 10.0)
+        return base
+
+    def _handle_api_request(self, step: TestStep) -> bool:
+        """HTTP 接口请求 + 断言 + 变量提取"""
+        params = step.params or {}
+        defn = self._api_definition(params)
+        defn.setdefault("kind", "http")
+        if not str(defn.get("url") or "").strip():
+            step.error_message = "接口请求缺少 url"
+            return False
+        if self._engine.checkpoint():
+            step.error_message = "执行已被用户停止"
+            return False
+
+        runner = self._api_runner(step, params)
+        result = runner.run(defn, record=False)
+        step.actual = result.message()
+        if result.response is not None:
+            step.attachments = list(step.attachments)  # 保持类型一致，响应摘要写入 actual
+        if result.error:
+            step.error_message = result.error
+            return False
+        failed = [a for a in result.assertions if not a.passed]
+        if failed:
+            step.error_message = "；".join(
+                f"{a.expr} {a.op} 期望 {a.expected!r}：{a.message}" for a in failed[:3])
+            return False
+        return True
+
+    def _handle_api_ws(self, step: TestStep) -> bool:
+        """WebSocket 收发与断言"""
+        params = step.params or {}
+        defn = self._api_definition(params)
+        defn["kind"] = "ws"
+        if not str(defn.get("url") or "").strip():
+            step.error_message = "WebSocket 请求缺少 url"
+            return False
+        if self._engine.checkpoint():
+            step.error_message = "执行已被用户停止"
+            return False
+
+        runner = self._api_runner(step, params)
+        result = runner.run(defn, record=False)
+        step.actual = result.message()
+        if result.error:
+            step.error_message = result.error
+            return False
+        failed = [a for a in result.assertions if not a.passed]
+        if failed:
+            step.error_message = failed[0].message or f"WebSocket 断言未通过: {failed[0].expr}"
+            return False
+        return True
 
     def _handle_wait_can(self, step: TestStep) -> bool:
         """等待 CAN 消息"""

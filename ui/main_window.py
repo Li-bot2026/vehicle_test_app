@@ -36,6 +36,7 @@ from .panels.monkey_panel import MonkeyPanel
 from .panels.logcat_panel import LogcatPanel
 from .panels.frame_panel import FramePanel
 from .panels.incident_panel import IncidentPanel
+from .panels.api_panel import ApiPanel
 from .widgets.execution_view import ExecutionView
 
 
@@ -177,6 +178,8 @@ class MainWindow(QMainWindow):
         self._incident_panel = IncidentPanel()
         self._incident_panel.set_sources(self._frame_panel, self._logcat_panel)
         self._tabs.addTab(self._incident_panel, "🩺 问题诊断")
+        self._api_panel = ApiPanel(db=self._db)
+        self._tabs.addTab(self._api_panel, "🔌 接口测试")
 
         splitter.addWidget(self._tabs)
         splitter.setStretchFactor(0, 0)

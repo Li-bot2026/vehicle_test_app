@@ -153,6 +153,21 @@
 - **分级日志**：DEBUG / INFO / WARN / ERROR，按级别 / 关键字过滤
 - **审计日志**：关键操作留痕
 
+### 15. 接口测试（类 Postman）
+- **零第三方依赖**：HTTP 基于 `urllib`，WebSocket 按 RFC6455 手写实现，装好依赖即可用
+- **集合管理**：集合 / 子集合 / 请求三级树，重命名、复制、删除级联，SQLite 持久化
+- **请求编辑**：Params / Headers / Body（json / form / raw）/ Auth（Bearer / Basic / ApiKey）
+- **变量占位符**：`{{host}}`、`{{token}}` 从环境取值，响应提取的变量在集合内跨请求传递
+- **断言**：状态码 / 耗时 / 大小 / JSON 路径 / 响应头 / 正文正则，支持 18 种比较操作，
+  也支持 `status==200`、`data.token` 简写
+- **变量提取**：从 json / header / body / status / time / regex 提取，供后续请求引用
+- **WebSocket**：一条会话内「连接 → 发送多条 → 收集回包 → 断言」，支持文本与分片、自动应答 ping
+- **导入导出**：粘贴 cURL 直接建请求、导入 Postman Collection v2、导出自有 JSON
+- **调用历史**：每个请求保留最近 200 次结果（状态 / 耗时 / 大小 / 断言明细）
+- **打通用例库**：「存为用例步骤」把请求转成 `api_request` / `api_ws` 步骤的用例，
+  直接进入既有执行引擎、报告与缺陷闭环
+- **后台执行**：请求在独立线程发送，界面不阻塞；集合顺序执行并显示进度
+
 ---
 
 ## 技术栈
@@ -213,6 +228,13 @@ vehicle_test_app/
 │   │   └── allure_report.py         # Allure 风格报告
 │   ├── testing/
 │   │   └── monkey.py                # Monkey 随机压力测试引擎
+│   ├── api/
+│   │   ├── client.py                # HTTP 客户端（urllib，含 cURL 解析）
+│   │   ├── ws_client.py             # WebSocket 客户端（RFC6455，零依赖）
+│   │   ├── vars.py                  # {{变量}} 渲染、json_path 取值、变量提取
+│   │   ├── assertions.py            # 断言求值（18 种操作 + 简写表达式）
+│   │   ├── runner.py                # 单请求 / 集合编排（断言 + 提取 + 历史）
+│   │   └── store.py                 # 集合 / 请求 / 环境 / 历史持久化（SQLite）
 │   └── ai/
 │       ├── assistant.py             # AI 助手门面
 │       ├── client.py                # OpenAI 兼容客户端
@@ -246,6 +268,7 @@ vehicle_test_app/
 │   │   ├── monkey_panel.py          # Monkey 测试面板
 │   │   ├── logcat_panel.py          # Logcat 日志与错误分析面板
 │   │   ├── frame_panel.py           # 掉帧/帧率监控面板
+│   │   ├── api_panel.py             # 接口测试面板（类 Postman）
 │   │   └── incident_panel.py        # 问题诊断与一键修复面板
 │   ├── widgets/
 │   │   ├── adb_screen.py            # ADB 投屏
@@ -444,6 +467,25 @@ python main.py --cli \
 4. **导入 / 导出**：支持单个或全部知识的 YAML / JSON 导入导出
 
 **自动学习流程**：AI 执行自主任务时检测当前前台应用 → 知识库无该应用则自动网络搜索学习 → 保存到 `knowledge/` 目录，下次直接使用。
+
+---
+
+### 12. 接口测试（车机本地服务 / 座舱网关）
+1. 切换到「🔌 接口测试」标签页
+2. **建集合**：「＋ 新建集合」，选中集合后「＋ 新建请求」
+3. **填环境**：「管理环境…」里给 `host` 等变量赋值，URL 写 `http://{{host}}:8080/api/...`
+4. **发请求**：选方法、填 URL，按需配置 Params / Headers / Body / Auth，Ctrl+Enter 发送
+5. **加断言**：断言页填「类型 / 路径 / 操作 / 期望值」，如 `json` + `code` + `eq` + `0`
+6. **串变量**：提取页写「变量名 + 来源 + 路径」，如 `token` ← `json: data.token`，
+   后续请求即可用 `{{token}}`；集合执行时自动按顺序传递
+7. **WebSocket**：协议切到 WebSocket，消息每行一条（支持 JSON），
+   用「期望包含 / 正则 / JSON 路径 + 值 / 等待条数」判定回包
+8. **复用已有资料**：「导入 cURL」粘贴命令即可，「导入 Postman」读取 Collection v2 JSON
+9. **进用例库**：「存为用例步骤」生成接口用例，到「📋 测试用例」页与 UI 用例一起批量执行、
+   出报告、提缺陷
+
+> 车机侧常见目标：本地服务 `ws://<车机IP>:<port>/ws`、`http://<车机IP>:8080/...`；
+> 自签证书可取消「校验证书」（仅建议内网测试环境使用）。
 
 ---
 

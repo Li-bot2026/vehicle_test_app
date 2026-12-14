@@ -35,6 +35,8 @@ class StepType(Enum):
     SEND_NETWORK = "send_network"       # 发送网络数据
     SEND_ADB = "send_adb"               # 执行 ADB 命令
     SEND_CAN = "send_can"               # 发送 CAN 消息
+    API_REQUEST = "api_request"         # 接口测试：HTTP 请求 + 断言 + 变量提取
+    API_WS = "api_ws"                   # 接口测试：WebSocket 收发一条/多条消息
     WAIT = "wait"                       # 等待指定时间
     WAIT_SIGNAL = "wait_signal"         # 等待特定信号/报文
     WAIT_CAN = "wait_can"               # 等待 CAN 消息
