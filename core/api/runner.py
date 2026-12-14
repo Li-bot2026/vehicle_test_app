@@ -109,9 +109,14 @@ class ApiRunner:
             kind=kind, request=rendered, unresolved=unresolved)
         if unresolved:
             logger.warning(f"接口请求存在未定义变量: {', '.join(unresolved)}")
+        # URL 里还留着 {{x}} 说明环境或上游变量没填，发出去只会打到错误地址，
+        # 对写接口（POST/PUT）尤其危险，直接判定失败且不发起请求
+        url_unresolved = bool(unresolved_placeholders(rendered.get("url")))
 
         try:
-            if kind == "ws":
+            if url_unresolved:
+                result.error = f"URL 含未定义变量，已跳过请求: {rendered.get('url')}"
+            elif kind == "ws":
                 self._run_ws(rendered, result)
             else:
                 self._run_http(rendered, result)
@@ -123,21 +128,22 @@ class ApiRunner:
             note = "未定义变量: " + ", ".join(result.unresolved)
             result.error = f"{result.error}; {note}".strip("; ") if result.error else note
 
-        # 断言
-        if kind == "ws":
-            result.assertions = self._ws_assertions(rendered, result)
-        else:
-            body_obj = result.response.json() if result.response else None
-            result.assertions = evaluate_assertions(
-                rendered.get("assertions") or [], result.response, body_obj)
+        if not url_unresolved:
+            # 断言
+            if kind == "ws":
+                result.assertions = self._ws_assertions(rendered, result)
+            else:
+                body_obj = result.response.json() if result.response else None
+                result.assertions = evaluate_assertions(
+                    rendered.get("assertions") or [], result.response, body_obj)
 
-        # 提取变量（供后续请求引用）
-        if kind == "http" and result.response is not None:
-            result.extracted = apply_extractors(
-                rendered.get("extract") or {}, result.response,
-                result.response.json())
-        elif kind == "ws":
-            result.extracted = self._ws_extract(rendered, result)
+            # 提取变量（供后续请求引用）
+            if kind == "http" and result.response is not None:
+                result.extracted = apply_extractors(
+                    rendered.get("extract") or {}, result.response,
+                    result.response.json())
+            elif kind == "ws":
+                result.extracted = self._ws_extract(rendered, result)
         self.context.update(result.extracted)
 
         if result.error:

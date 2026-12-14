@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import socket
+import struct
 import sys
 import threading
 import time
@@ -54,6 +55,14 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if self.path.startswith("/boom"):
             self._json(500, {"code": 500, "msg": "internal"})
+            return
+        if self.path.startswith("/big"):
+            raw = "x" * 300_000
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw.encode())
             return
         self._json(200, {"code": 0, "data": {"list": [{"id": 7}, {"id": 9}],
                                              "token": "tk-" + self.headers.get("Authorization", "")}})
@@ -562,3 +571,228 @@ def test_engine_passes_variables_between_steps(server):
     })
     case = _run_case([s1, s2])
     assert case.status == TestStatus.PASSED, s2.error_message
+
+def test_engine_api_step_with_unknown_env_falls_back(server):
+    """指定不存在的环境时回退默认环境，而不是抛 AttributeError"""
+    from core.testcase.model import StepType, TestStatus, TestStep
+    step = TestStep(step_type=StepType.API_REQUEST, description="环境缺失", params={
+        "env": "根本没有这个环境", "method": "GET", "url": server + "/hello",
+        "assertions": [{"type": "status", "op": "eq", "value": 200}],
+    })
+    case = _run_case([step])
+    assert case.status == TestStatus.PASSED, step.error_message
+
+
+def test_engine_api_step_honours_inline_verify(server):
+    """内联 verify=false 不应被 _api_definition 的键白名单漏掉"""
+    from core.testcase.model import StepType, TestStatus, TestStep
+    step = TestStep(step_type=StepType.API_REQUEST, description="verify 透传", params={
+        "method": "GET", "url": server + "/hello", "verify": False,
+        "assertions": [{"type": "status", "op": "eq", "value": 200}],
+    })
+    case = _run_case([step])
+    assert case.status == TestStatus.PASSED, step.error_message
+
+
+def test_parse_curl_detects_json_body_without_content_type():
+    defn = parse_curl("""curl -X POST http://127.0.0.1/api -d '{"a":1}'""")
+    assert defn["body_type"] == "json"
+    assert defn["body"] == {"a": 1}
+
+    form = parse_curl("curl -X POST http://127.0.0.1/api -d 'u=a&p=1'")
+    assert form["body_type"] == "form"
+
+    text = parse_curl("curl -X POST http://127.0.0.1/api -d 'hello'")
+    assert text["body_type"] == "raw"
+
+
+# ============================================================
+# 逻辑复查回归：帧读取 / 条数期望 / 存储级联 / 变量未填 / 断言健壮性
+# ============================================================
+
+def _ws_multi_server(sock, texts, chunk_at=None):
+    """握手后连续推多条消息；chunk_at 把某条消息拆成两次 TCP 写，模拟半包。可接受多次连接"""
+    while True:
+        try:
+            conn, _ = sock.accept()
+        except OSError:
+            return
+        data = b""
+        while b"\r\n\r\n" not in data:
+            piece = conn.recv(4096)
+            if not piece:
+                conn.close()
+                return
+            data += piece
+        key = ""
+        for line in data.decode("latin-1").split("\r\n"):
+            if line.lower().startswith("sec-websocket-key:"):
+                key = line.split(":", 1)[1].strip()
+        accept = base64.b64encode(hashlib.sha1((key + _WS_GUID).encode()).digest()).decode()
+        conn.sendall(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+                      f"Connection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n").encode())
+        for i, text in enumerate(texts):
+            payload = text.encode("utf-8")
+            n = len(payload)
+            head = bytearray([0x81])
+            if n < 126:
+                head.append(n)
+            else:
+                head.append(126)
+                head += struct.pack("!H", n)
+            frame = bytes(head) + payload
+            if chunk_at == i and n > 2:
+                conn.sendall(frame[:n // 2])
+                time.sleep(0.15)
+                conn.sendall(frame[n // 2:])
+            else:
+                conn.sendall(frame)
+        time.sleep(0.2)
+        try:
+            conn.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        conn.close()
+
+
+@pytest.fixture()
+def ws_multi_url():
+    """服务端推 3 条消息，第 2 条被拆成两个 TCP 包"""
+    msgs = ['{"n":1}', "p" * 400 + "MATCH", '{"n":3}']
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(1)
+    threading.Thread(target=_ws_multi_server, args=(sock, msgs, 1), daemon=True).start()
+    yield f"ws://127.0.0.1:{sock.getsockname()[1]}/ws"
+    sock.close()
+
+
+def test_ws_collects_all_messages_despite_half_packet(ws_multi_url):
+    client = WsClient(ws_multi_url, timeout=3.0).connect()
+    got = []
+    try:
+        for _ in range(3):
+            msg = client.recv(timeout=3.0)
+            if msg is None:
+                break
+            got.append(msg)
+    finally:
+        client.close()
+    assert len(got) == 3, "分片到达的长帧被当成了连接关闭"
+    assert got[1].count("p") == 400
+
+
+def test_ws_count_expectation_waits_for_n_messages(ws_multi_url):
+    out = run_ws_script(ws_multi_url, messages=[], expect={"count": 3}, timeout=3.0)
+    assert len(out["messages"]) == 3, "只给条数时第 1 条就提前退出"
+    assert out["matched"] and out["ok"]
+
+    short = run_ws_script(ws_multi_url, messages=[],
+                          expect={"count": 3, "contains": "MATCH"}, timeout=3.0)
+    assert short["matched"] and len(short["messages"]) == 3
+
+
+def test_ws_control_frame_length_is_validated():
+    """>125 字节的控制帧违反 RFC6455，应报错而不是当成数据读下去"""
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(1)
+    threading.Thread(target=_ws_multi_server, args=(sock, [], None), daemon=True).start()
+    client = WsClient(f"ws://127.0.0.1:{sock.getsockname()[1]}/", timeout=2.0)
+    client.connect()
+    try:
+        client._buf += bytes([0x88, 126, 0x00, 0xC0]) + b"x" * 192   # PING len=192
+        with pytest.raises(Exception):
+            client.recv(timeout=1.0)
+    finally:
+        client.close()
+    sock.close()
+
+
+def test_store_prunes_history_per_request(store):
+    keep = store.create_request({"name": "老请求", "url": "http://a/1"})
+    churn = store.create_request({"name": "新请求", "url": "http://a/2"})
+    for i in range(260):
+        store.add_history({"request_id": churn, "name": "新请求", "ts": 1_700_000_000 + i})
+    store.add_history({"request_id": keep, "name": "老请求", "ts": 1_600_000_000})
+    assert len(store.list_history(keep)) == 1, "全局裁剪把老请求的历史删空了"
+    assert len(store.list_history(churn, limit=500)) == 200
+
+
+def test_store_deletes_grandchildren(store):
+    a = store.create_collection("整车")
+    b = store.create_collection("车机", a)
+    c = store.create_collection("媒体", b)
+    rid = store.create_request({"collection_id": c, "name": "搜索", "url": "http://a/b"})
+    store.add_history({"request_id": rid, "name": "搜索", "status": 200, "ok": True})
+    store.delete_collection(a)
+    assert store.list_collections() == []
+    assert store.list_requests(c) == []
+    assert store.list_history(rid) == []
+
+
+def test_store_survives_reopen(tmp_path):
+    """连接必须真正关闭并落盘：新实例要能看到写入的数据"""
+    path = str(tmp_path / "reopen.db")
+    ApiStore(path).create_collection("落盘检查")
+    assert [c["name"] for c in ApiStore(path).list_collections()] == ["落盘检查"]
+
+
+def test_runner_skips_request_with_unresolved_url():
+    calls = []
+    runner = ApiRunner(env={}, context={}, store=None)
+    runner._run_http = lambda rendered, result: calls.append(rendered["url"])
+    res = runner.run({"name": "缺变量", "url": "http://{{host}}/api", "method": "GET",
+                      "assertions": [{"type": "status", "op": "eq", "value": 200}]})
+    assert calls == [], "URL 里还有 {{host}} 却真的发出去了"
+    assert not res.ok and "未定义变量" in res.error
+    assert res.assertions == []
+
+
+def test_runner_still_sends_when_only_body_has_unresolved():
+    calls = []
+    runner = ApiRunner(env={}, context={}, store=None)
+    runner._run_http = lambda rendered, result: calls.append(rendered["url"])
+    runner.run({"name": "头部缺变量", "url": "http://127.0.0.1:1/x",
+                "headers": {"X": "{{nope}"}})
+    assert calls == ["http://127.0.0.1:1/x"]
+
+
+def test_assertion_bad_regex_fails_instead_of_raising():
+    resp = _FakeResp(status=200, text="abc")
+    out = evaluate_assertions([{"type": "body", "op": "regex", "value": "(unclosed"}],
+                              resp, {})
+    assert len(out) == 1 and not out[0].passed and "非法" in out[0].message
+
+
+def test_assertion_in_op_treats_comma_string_as_set():
+    resp = _FakeResp(status=200)
+    ok = evaluate_assertions([{"type": "status", "op": "in", "value": "200,201"}], resp, {})
+    bad = evaluate_assertions([{"type": "status", "op": "in", "value": "404,500"}], resp, {})
+    assert ok[0].passed and not bad[0].passed
+
+
+def test_extractor_bad_regex_does_not_break_run(server):
+    runner = ApiRunner(env={}, context={}, store=None)
+    res = runner.run({"name": "坏正则", "url": server + "/hello", "method": "GET",
+                      "extract": {"bad": {"from": "regex", "pattern": "(("}}})
+    assert res.ok and "bad" not in res.extracted
+
+
+def test_client_counts_bytes_beyond_body_echo_limit(server):
+    resp = http_request("GET", server + "/big")
+    assert len(resp.body) == 200_000, "响应体仍然只保留 200KB"
+    assert resp.size == 300_000, "size 用了截断后的长度，size 断言会误判"
+
+
+def test_engine_api_request_step_forces_http_kind(store, server, monkeypatch):
+    """api_request 步骤引用到 ws 请求时，不能跟着走 WebSocket 分支"""
+    from core.execution.runner import TestRunner
+    from core.testcase.model import StepType, TestStatus, TestStep
+    rid = store.create_request({"name": "推送", "kind": "ws", "url": "ws://127.0.0.1:1/ws"})
+    monkeypatch.setattr(TestRunner, "_api_store", lambda self: store)
+    step = TestStep(step_type=StepType.API_REQUEST, description="协议以步骤为准",
+                    params={"request_id": rid, "url": server + "/hello",
+                            "assertions": [{"type": "status", "op": "eq", "value": 200}]})
+    case = _run_case([step])
+    assert case.status == TestStatus.PASSED, step.error_message

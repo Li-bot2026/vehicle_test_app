@@ -283,16 +283,27 @@ class TestRunner:
 
     # ---------- 接口测试处理器 ----------
 
+    def _api_store(self):
+        """接口库连接复用，避免每个步骤重建 SQLite 连接与建表检查"""
+        from core.api.store import ApiStore
+
+        if getattr(self, "_api_store_obj", None) is None:
+            self._api_store_obj = ApiStore()
+        return self._api_store_obj
+
     def _api_runner(self, step: TestStep, params: dict):
         """按步骤参数选择环境，并复用同一用例内的变量上下文"""
         from core.api import ApiRunner
-        from core.api.store import ApiStore
 
-        store = ApiStore()
+        store = self._api_store()
         env_name = str(params.get("env") or "").strip()
         envs = store.list_environments()
-        env = next((e for e in envs if e["name"] == env_name), None) if env_name \
-            else (store.default_environment() or {})
+        env = next((e for e in envs if e["name"] == env_name), None)
+        if env is None:
+            # 指定的环境不存在时回退默认环境，而不是让后续 env.get 崩掉
+            if env_name:
+                logger.warning(f"接口步骤指定的环境「{env_name}」不存在，使用默认环境")
+            env = store.default_environment() or {}
 
         case = getattr(self._engine, "_current_case", None)
         ctx = getattr(case, "_api_ctx", None) if case is not None else None
@@ -308,13 +319,11 @@ class TestRunner:
 
     def _api_definition(self, params: dict) -> dict:
         """支持直接内联参数，或用 request_id 引用接口库里已保存的请求"""
-        from core.api.store import ApiStore
-
         rid = str(params.get("request_id") or "").strip()
-        base = dict(ApiStore().get_request(rid) or {}) if rid else {}
-        for key in ("name", "method", "url", "headers", "query", "body", "body_type",
-                    "auth", "timeout", "verify", "follow_redirects", "assertions",
-                    "extract", "kind", "messages", "expect"):
+        base = dict(self._api_store().get_request(rid) or {}) if rid else {}
+        for key in ("name", "kind", "method", "url", "headers", "query", "body",
+                    "body_type", "auth", "timeout", "verify", "follow_redirects",
+                    "assertions", "extract", "messages", "expect"):
             if params.get(key) not in (None, "", {}, []):
                 base[key] = params[key]
         base.setdefault("method", "GET")
@@ -325,7 +334,8 @@ class TestRunner:
         """HTTP 接口请求 + 断言 + 变量提取"""
         params = step.params or {}
         defn = self._api_definition(params)
-        defn.setdefault("kind", "http")
+        # 步骤类型决定协议：引用到 ws 请求时也不能偷偷走 WebSocket 分支
+        defn["kind"] = "http"
         if not str(defn.get("url") or "").strip():
             step.error_message = "接口请求缺少 url"
             return False
@@ -336,8 +346,6 @@ class TestRunner:
         runner = self._api_runner(step, params)
         result = runner.run(defn, record=False)
         step.actual = result.message()
-        if result.response is not None:
-            step.attachments = list(step.attachments)  # 保持类型一致，响应摘要写入 actual
         if result.error:
             step.error_message = result.error
             return False

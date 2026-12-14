@@ -117,11 +117,18 @@ def _compare(op: str, actual: Any, expected: Any, exists: bool) -> (bool, str):
         return ok, "" if ok else f"{text[:60]!r} 不满足 {op} {expected!r}"
 
     if op == "regex":
-        m = re.search(str(expected), str(actual), re.S)
+        try:
+            m = re.search(str(expected), str(actual), re.S)
+        except re.error as e:
+            return False, f"正则表达式非法：{expected!r}（{e}）"
         return bool(m), "" if m else f"正则未匹配：{expected!r}"
 
     if op in ("in", "not_in"):
-        pool = expected if isinstance(expected, (list, tuple, str)) else list(expected or [])
+        # 期望值写成 "a,b,c" 时按逗号拆集合，否则会变成子串/单字符匹配
+        if isinstance(expected, (list, tuple, set)):
+            pool = list(expected)
+        else:
+            pool = [p.strip() for p in str(expected or "").split(",") if p.strip()]
         hit = actual in pool or str(actual) in [str(x) for x in pool]
         want = op == "in"
         ok = hit == want
@@ -243,7 +250,10 @@ def evaluate_assertions(assertions: Any, response, body_obj: Any = None
         if op == "eq" and kind == "status" and expected is None:
             passed, message = bool(getattr(response, "ok", False)), ""
         else:
-            passed, message = _compare(op, actual, expected, exists)
+            try:
+                passed, message = _compare(op, actual, expected, exists)
+            except Exception as e:      # 单条断言出错只判失败，不掀翻整个请求
+                passed, message = False, f"断言求值异常：{e}"
         results.append(AssertionResult(
             expr=str(expr), op=op, expected=expected, actual=actual,
             passed=passed, message=message, kind=kind))

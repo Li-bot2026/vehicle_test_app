@@ -24,7 +24,7 @@ from PyQt6.QtWidgets import (
     QPushButton, QComboBox, QCheckBox, QSpinBox, QDoubleSpinBox, QTableWidget,
     QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QSplitter, QTabWidget,
     QPlainTextEdit, QHeaderView, QDialog, QFileDialog, QMessageBox,
-    QAbstractItemView, QMenu, QInputDialog,
+    QAbstractItemView, QMenu, QInputDialog, QFrame,
 )
 
 from ui.styles.theme import Tokens as T
@@ -242,136 +242,264 @@ class ApiPanel(QWidget):
 
     def _init_ui(self):
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 8, 8, 8)
-        layout.setSpacing(6)
+        layout.setContentsMargins(10, 8, 10, 6)
+        layout.setSpacing(8)
 
-        # ----- 顶部工具栏 -----
+        # ----- 顶部栏：环境选择（左） + 集合执行（右） -----
         bar = QHBoxLayout()
-        bar.addWidget(QLabel("环境:"))
+        bar.setSpacing(6)
+        env_label = QLabel("变量环境")
+        env_label.setStyleSheet(f"color: {T.TEXT_SECONDARY};")
+        bar.addWidget(env_label)
         self._env_combo = QComboBox()
-        self._env_combo.setMinimumWidth(140)
-        self._env_combo.setToolTip("选择变量环境；集合运行时按环境替换 {{变量}}")
+        self._env_combo.setMinimumWidth(160)
+        self._env_combo.setToolTip("选择变量环境；请求中的 {{变量}} 取自该环境")
         bar.addWidget(self._env_combo)
-        btn_env = QPushButton("管理环境…")
+        btn_env = QPushButton("管理…")
+        btn_env.setToolTip("编辑环境变量、设置默认环境")
         btn_env.clicked.connect(self._open_env_dialog)
         bar.addWidget(btn_env)
 
-        bar.addSpacing(12)
-        for label, slot in (
-            ("＋ 新建集合", self._new_collection),
-            ("＋ 新建请求", self._new_request),
-            ("导入 cURL", self._import_curl),
-            ("导入 Postman", self._import_postman),
-            ("导出 JSON", self._export_json),
-        ):
-            btn = QPushButton(label)
-            btn.clicked.connect(slot)
-            bar.addWidget(btn)
-
         bar.addStretch()
-        self._btn_run_collection = QPushButton("▶ 运行集合")
-        self._btn_run_collection.setToolTip("顺序执行当前集合内全部请求，变量在请求间传递")
+        self._lbl_running = QLabel("")
+        self._lbl_running.setStyleSheet(f"color: {T.TEXT_SECONDARY};")
+        bar.addWidget(self._lbl_running)
+        self._btn_run_collection = QPushButton("▶ 运行整个集合")
+        self._btn_run_collection.setToolTip("顺序执行当前集合（含子集合）内全部请求，变量在请求间传递")
         self._btn_run_collection.clicked.connect(self._run_collection)
         bar.addWidget(self._btn_run_collection)
         layout.addLayout(bar)
 
-        # ----- 主体：树 + 编辑/响应 -----
+        # ----- 主体三栏：集合树 / 请求编辑 / 响应 -----
         splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.setHandleWidth(6)
-
-        self._tree = QTreeWidget()
-        self._tree.setColumnCount(3)
-        self._tree.setHeaderLabels(["名称", "方法", "上次结果"])
-        self._tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self._tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        self._tree.header().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        self._tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self._tree.itemSelectionChanged.connect(self._on_select_request)
-        self._tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self._tree.customContextMenuRequested.connect(self._tree_menu)
-        splitter.addWidget(self._tree)
-
-        right = QSplitter(Qt.Orientation.Vertical)
-        right.addWidget(self._build_editor())
-        right.addWidget(self._build_response())
-        right.setSizes([420, 320])
-        splitter.addWidget(right)
-        splitter.setSizes([280, 820])
+        splitter.setHandleWidth(8)
+        splitter.setChildrenCollapsible(False)
+        tree_pane, editor_pane, resp_pane = (
+            self._build_tree_panel(), self._build_editor(), self._build_response())
+        # 窗口变窄时先各自保底，别让集合树被挤到只剩图标
+        tree_pane.setMinimumWidth(210)
+        editor_pane.setMinimumWidth(470)
+        resp_pane.setMinimumWidth(330)
+        splitter.addWidget(tree_pane)
+        splitter.addWidget(editor_pane)
+        splitter.addWidget(resp_pane)
+        splitter.setSizes([250, 470, 430])
+        splitter.setStretchFactor(0, 1)
+        splitter.setStretchFactor(1, 3)
+        splitter.setStretchFactor(2, 3)
         layout.addWidget(splitter, 1)
 
         self._status = QLabel("就绪")
-        self._status.setStyleSheet(f"color: {T.TEXT_SECONDARY};")
+        self._status.setStyleSheet(f"color: {T.TEXT_SECONDARY}; padding: 2px;")
         layout.addWidget(self._status)
 
         QShortcut(QKeySequence("Ctrl+Return"), self, activated=self._send)
 
+    def _build_tree_panel(self) -> QWidget:
+        """左栏：搜索 + 新建 + 折叠在菜单里的导入导出，避免工具栏挤成一行"""
+        panel = QWidget()
+        lay = QVBoxLayout(panel)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+
+        head = QHBoxLayout()
+        head.setSpacing(4)
+        self._search = QLineEdit()
+        self._search.setPlaceholderText("搜索集合 / 请求")
+        self._search.setClearButtonEnabled(True)
+        self._search.textChanged.connect(self._filter_tree)
+        head.addWidget(self._search, 1)
+        btn_new = QPushButton("＋")
+        btn_new.setFixedWidth(30)
+        btn_new.setToolTip("新建集合 / 新建请求")
+        btn_new.clicked.connect(self._create_menu)
+        head.addWidget(btn_new)
+        btn_more = QPushButton("⋯")
+        btn_more.setFixedWidth(30)
+        btn_more.setToolTip("导入 cURL / 导入 Postman / 导出 JSON / 刷新")
+        btn_more.clicked.connect(self._more_menu)
+        head.addWidget(btn_more)
+        lay.addLayout(head)
+
+        self._tree = QTreeWidget()
+        self._tree.setColumnCount(3)
+        self._tree.setHeaderLabels(["名称", "方法", "结果"])
+        self._tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self._tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self._tree.header().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self._tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._tree.setRootIsDecorated(True)
+        self._tree.setUniformRowHeights(True)
+        self._tree.itemSelectionChanged.connect(self._on_select_request)
+        self._tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._tree.customContextMenuRequested.connect(self._tree_menu)
+        lay.addWidget(self._tree, 1)
+        return panel
+
+    def _create_menu(self):
+        menu = QMenu(self)
+        menu.addAction("新建集合", self._new_collection)
+        menu.addAction("新建子集合", self._sub_collection_selected)
+        menu.addSeparator()
+        menu.addAction("新建请求", self._new_request)
+        pos = self.sender().rect().bottomLeft() if self.sender() else (0, 0)
+        menu.exec(self.mapToGlobal(pos))
+
+    def _more_menu(self):
+        menu = QMenu(self)
+        menu.addAction("导入 cURL", self._import_curl)
+        menu.addAction("导入 Postman Collection", self._import_postman)
+        menu.addAction("导出为 JSON", self._export_json)
+        menu.addSeparator()
+        menu.addAction("刷新集合与历史", self.refresh)
+        pos = self.sender().rect().bottomLeft() if self.sender() else (0, 0)
+        menu.exec(self.mapToGlobal(pos))
+
+    def _sub_collection_selected(self):
+        items = self._tree.selectedItems()
+        payload = items[0].data(0, Qt.ItemDataRole.UserRole) if items else None
+        if payload and payload[0] == "collection":
+            self._sub_collection(payload[1])
+        else:
+            QMessageBox.information(self, "提示", "请先在左侧选中一个集合")
+
+    def _filter_tree(self, text: str):
+        """按名称过滤树，空关键字恢复全部"""
+        needle = text.strip().lower()
+
+        def match(item: QTreeWidgetItem) -> bool:
+            if not needle:
+                return True
+            if needle in item.text(0).lower() or needle in item.text(1).lower():
+                return True
+            return any(match(item.child(i)) for i in range(item.childCount()))
+
+        for i in range(self._tree.topLevelItemCount()):
+            item = self._tree.topLevelItem(i)
+            hit = match(item)
+            item.setHidden(not hit)
+            if needle and hit:
+                item.setExpanded(True)
+
+    def _card(self, title: str, subtitle: str = ""):
+        """带标题的卡片容器，返回 (卡片, 内容父级)"""
+        frame = QFrame()
+        frame.setObjectName("apiCard")
+        frame.setStyleSheet(
+            f"QFrame#apiCard {{ background-color: {T.SURFACE};"
+            f" border: 1px solid {T.BORDER}; border-radius: {T.RADIUS_MD}; }}"
+            f" QFrame#apiCard QLabel {{ background: transparent; }}"
+        )
+        lay = QVBoxLayout(frame)
+        lay.setContentsMargins(12, 10, 12, 12)
+        lay.setSpacing(8)
+        head = QLabel(title)
+        head.setStyleSheet("font-weight: bold; font-size: 10.5pt;")
+        lay.addWidget(head)
+        if subtitle:
+            sub = QLabel(subtitle)
+            sub.setStyleSheet(f"color: {T.TEXT_TERTIARY};")
+            sub.setWordWrap(True)
+            lay.addWidget(sub)
+        body = QWidget()
+        body.setStyleSheet("background: transparent;")
+        lay.addWidget(body, 1)
+        return frame, body
+
     def _build_editor(self) -> QWidget:
-        box = QWidget()
+        card, box = self._card("请求", "URL 支持 {{变量}} 占位符，取自左上角所选环境")
         grid = QGridLayout(box)
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setHorizontalSpacing(6)
+        grid.setVerticalSpacing(8)
 
-        # 第 0 行：请求名 + 类型
-        grid.addWidget(QLabel("请求名:"), 0, 0)
+        # 第 0 行：请求名 + 协议
+        name_label = QLabel("名称")
+        name_label.setFixedWidth(34)
+        grid.addWidget(name_label, 0, 0)
         self._name_input = QLineEdit()
         self._name_input.setPlaceholderText("例如：媒体中心-搜索歌曲")
         grid.addWidget(self._name_input, 0, 1, 1, 3)
-        grid.addWidget(QLabel("协议:"), 0, 4)
+        grid.addWidget(QLabel("协议"), 0, 4)
         self._kind_combo = QComboBox()
         self._kind_combo.addItems(["HTTP", "WebSocket"])
+        self._kind_combo.setMinimumWidth(84)
         self._kind_combo.currentIndexChanged.connect(self._on_kind_changed)
         grid.addWidget(self._kind_combo, 0, 5)
 
-        # 第 1 行：方法 + URL + 发送
+        # 第 1 行：方法 + URL + 发送 / 保存（视觉主体）
         self._method_combo = QComboBox()
         self._method_combo.addItems(_METHODS)
         self._method_combo.setEditable(True)
-        self._method_combo.setMinimumWidth(96)
-        grid.addWidget(self._method_combo, 1, 0)
+        self._method_combo.setFixedWidth(92)
+        grid.addWidget(self._method_combo, 1, 0, 1, 2)
         self._url_input = QLineEdit()
         self._url_input.setPlaceholderText(
             "http://{{host}}:8080/api/search  （支持 {{变量}} 占位符）")
+        self._url_input.setMinimumHeight(30)
         self._url_input.returnPressed.connect(self._send)
-        grid.addWidget(self._url_input, 1, 1, 1, 3)
+        grid.addWidget(self._url_input, 1, 2, 1, 2)
         self._btn_send = QPushButton("▶ 发送")
         self._btn_send.setToolTip("Ctrl+Enter 也可发送")
+        self._btn_send.setMinimumHeight(30)
+        self._btn_send.setMinimumWidth(78)
+        self._btn_send.setStyleSheet(
+            f"QPushButton {{ background-color: {T.PRIMARY}; color: #ffffff;"
+            f" border: none; border-radius: {T.RADIUS_SM}; font-weight: bold;"
+            f" padding: 0 14px; }}"
+            f" QPushButton:hover {{ background-color: {T.PRIMARY_HOVER}; }}"
+            f" QPushButton:disabled {{ background-color: {T.TEXT_DISABLED}; }}"
+        )
         self._btn_send.clicked.connect(self._send)
         grid.addWidget(self._btn_send, 1, 4)
-        self._btn_save = QPushButton("💾 保存")
+        self._btn_save = QPushButton("保存")
+        self._btn_save.setMinimumHeight(30)
+        self._btn_save.setToolTip("保存/更新当前请求到接口库（Ctrl+S）")
         self._btn_save.clicked.connect(self._save_request)
         grid.addWidget(self._btn_save, 1, 5)
+        QShortcut(QKeySequence("Ctrl+S"), self, activated=self._save_request)
 
-        # 第 2 行：超时 / SSL / 重定向
-        grid.addWidget(QLabel("超时:"), 2, 0)
+        # 第 2 行：执行参数（左） + 用例打通（右）
+        opts = QHBoxLayout()
+        opts.setSpacing(8)
+        opts.addWidget(QLabel("超时"))
         self._timeout_spin = QDoubleSpinBox()
         self._timeout_spin.setRange(0.5, 300.0)
         self._timeout_spin.setDecimals(1)
         self._timeout_spin.setValue(10.0)
         self._timeout_spin.setSuffix(" 秒")
-        grid.addWidget(self._timeout_spin, 2, 1)
+        self._timeout_spin.setFixedWidth(86)
+        opts.addWidget(self._timeout_spin)
         self._verify_chk = QCheckBox("校验证书")
-        self._verify_chk.setToolTip("内网自签证书可取消勾选（仅测试环境）")
-        grid.addWidget(self._verify_chk, 2, 2)
+        self._verify_chk.setToolTip("内网自签证书可取消勾选（仅建议测试环境）")
+        opts.addWidget(self._verify_chk)
         self._redirect_chk = QCheckBox("跟随重定向")
         self._redirect_chk.setChecked(True)
-        grid.addWidget(self._redirect_chk, 2, 3)
-        self._btn_as_case = QPushButton("存为用例步骤")
-        self._btn_as_case.setToolTip("生成 API_REQUEST 步骤写入用例库，纳入执行/报告/缺陷闭环")
-        self._btn_as_case.clicked.connect(self._save_as_case)
-        grid.addWidget(self._btn_as_case, 2, 4)
-        btn_clear_ctx = QPushButton("清空上下文")
-        btn_clear_ctx.setToolTip("清空跨请求提取的变量（token 等），便于重新登录取新值")
-        btn_clear_ctx.clicked.connect(self._clear_context)
-        grid.addWidget(btn_clear_ctx, 2, 5)
+        opts.addWidget(self._redirect_chk)
+        opts.addStretch()
+        # 窄窗口下这一行放不下两个长按钮，收进「⋯」菜单，避免文字叠在一起
+        btn_more_opts = QPushButton("⋯")
+        btn_more_opts.setFixedWidth(30)
+        btn_more_opts.setToolTip("清空上下文 / 存为用例步骤")
+        opts_menu = QMenu(btn_more_opts)
+        act_clear_ctx = opts_menu.addAction("清空上下文变量")
+        act_clear_ctx.setToolTip("清空跨请求提取的变量（如 token），便于重新登录取新值")
+        act_clear_ctx.triggered.connect(self._clear_context)
+        self._btn_as_case = opts_menu.addAction("存为用例步骤…")
+        self._btn_as_case.setToolTip("生成 api_request / api_ws 步骤的用例，"
+                                     "纳入执行引擎、报告与缺陷闭环")
+        self._btn_as_case.triggered.connect(self._save_as_case)
+        btn_more_opts.setMenu(opts_menu)
+        opts.addWidget(btn_more_opts)
+        grid.addLayout(opts, 2, 0, 1, 6)
 
-        # 列宽：标签列窄、URL 列自适应
-        grid.setColumnStretch(1, 0)
-        grid.setColumnStretch(2, 1)
-        grid.setColumnStretch(3, 1)
+        grid.setColumnStretch(2, 4)
+        grid.setColumnStretch(3, 2)
 
         # 第 3 行：分页编辑器
         self._tabs = QTabWidget()
         grid.addWidget(self._tabs, 3, 0, 1, 6)
+        grid.setRowStretch(3, 1)
 
         self._params = _KvTable("参数名", "值")
         self._tabs.addTab(self._with_toolbar(
@@ -466,7 +594,7 @@ class ApiPanel(QWidget):
         ws_grid.setColumnStretch(1, 1)
         self._tabs.addTab(ws_page, "WebSocket")
 
-        return box
+        return card
 
     def _with_toolbar(self, widget: QWidget, *pairs) -> QWidget:
         page = QWidget()
@@ -483,22 +611,41 @@ class ApiPanel(QWidget):
         lay.addWidget(widget, 1)
         return page
 
-    def _build_response(self) -> QWidget:
-        box = QWidget()
-        grid = QGridLayout(box)
-        grid.setContentsMargins(0, 0, 0, 0)
+    def _chip(self, text: str = "—") -> QLabel:
+        chip = QLabel(text)
+        chip.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        chip.setMinimumWidth(74)
+        chip.setStyleSheet(
+            f"background-color: {T.BG}; border: 1px solid {T.BORDER};"
+            f" border-radius: {T.RADIUS_SM}; padding: 4px 8px; font-weight: bold;"
+        )
+        return chip
 
-        self._lbl_status = QLabel("—")
-        self._lbl_ms = QLabel("—")
-        self._lbl_size = QLabel("—")
-        for lbl in (self._lbl_status, self._lbl_ms, self._lbl_size):
-            lbl.setStyleSheet("font-weight: bold;")
-        grid.addWidget(self._lbl_status, 0, 0)
-        grid.addWidget(self._lbl_ms, 0, 1)
-        grid.addWidget(self._lbl_size, 0, 2)
-        self._lbl_assert = QLabel("")
-        grid.addWidget(self._lbl_assert, 0, 3)
-        grid.setColumnStretch(4, 1)
+    def _set_chip(self, chip: QLabel, text: str, color: str = ""):
+        chip.setText(text)
+        chip.setStyleSheet(
+            f"background-color: {color or T.BG}; border: 1px solid"
+            f" {color or T.BORDER}; border-radius: {T.RADIUS_SM};"
+            f" padding: 4px 8px; font-weight: bold;"
+            f" color: {'#ffffff' if color else T.TEXT_PRIMARY};"
+        )
+
+    def _build_response(self) -> QWidget:
+        card, box = self._card("响应")
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+
+        metrics = QHBoxLayout()
+        metrics.setSpacing(6)
+        self._lbl_status = self._chip("待发送")
+        self._lbl_ms = self._chip("— ms")
+        self._lbl_size = self._chip("— B")
+        self._lbl_assert = self._chip("无断言")
+        for chip in (self._lbl_status, self._lbl_ms, self._lbl_size, self._lbl_assert):
+            metrics.addWidget(chip)
+        metrics.addStretch()
+        lay.addLayout(metrics)
 
         self._resp_tabs = QTabWidget()
         self._resp_body = QPlainTextEdit()
@@ -540,8 +687,8 @@ class ApiPanel(QWidget):
         hist_lay.addWidget(self._history, 1)
         self._resp_tabs.addTab(hist_page, "历史")
 
-        grid.addWidget(self._resp_tabs, 1, 0, 1, 5)
-        return box
+        lay.addWidget(self._resp_tabs, 1)
+        return card
 
     # ---------- 数据装载 ----------
 
@@ -604,14 +751,28 @@ class ApiPanel(QWidget):
         if not items:
             return
         payload = items[0].data(0, Qt.ItemDataRole.UserRole)
-        if not payload or payload[0] != "request":
+        if not payload:
+            return
+        if payload[0] == "collection":
+            # 选中集合时以它为保存目标，否则「新建请求」会落到上一个请求的集合里
+            self._current["collection_id"] = payload[1]
+            self._current.setdefault("id", "")
             return
         defn = self._store.get_request(payload[1])
         if defn:
             self._load_defn(defn)
 
     def _load_defn(self, defn: Dict[str, Any]):
+        """带保护的外壳：中途抛错也必须复位 _loading，否则后续断言清理会永久失效"""
         self._loading = True
+        try:
+            self._load_into(defn)
+        except Exception as e:
+            logger.warning(f"加载请求定义失败: {e}")
+        finally:
+            self._loading = False
+
+    def _load_into(self, defn: Dict[str, Any]):
         self._current = dict(defn)
         self._name_input.setText(defn.get("name", ""))
         self._kind_combo.setCurrentIndex(1 if str(defn.get("kind", "http")).lower() == "ws" else 0)
@@ -663,7 +824,6 @@ class ApiPanel(QWidget):
         self._ws_path_value.setText(str(expect.get("equals", "")))
         self._ws_count.setValue(int(expect.get("count") or 1))
         self._on_kind_changed()
-        self._loading = False
 
     def _collect_defn(self) -> Dict[str, Any]:
         body_text = self._body_input.toPlainText().strip()
@@ -878,13 +1038,27 @@ class ApiPanel(QWidget):
             return
         self._btn_send.setEnabled(False)
         self._status.setText("请求中…")
+        self._lbl_running.setText(f"执行中 · {self._env_combo.currentText()}")
         self._runner = self._make_runner(self._ctx)
         self._worker = _ApiWorker(self._runner, [defn])
+        # 必须连到绑定方法：连 lambda 会在子线程里直接执行，等于跨线程改控件
         self._worker.done.connect(self._on_result)
-        self._worker.finished.connect(lambda: self._btn_send.setEnabled(True))
+        self._worker.progress.connect(self._on_progress)
+        self._worker.finished.connect(self._on_worker_finished)
         self._worker.start()
 
+    def _on_progress(self, idx: int, total: int, name: str, ok: bool):
+        self._status.setText(f"[{idx}/{total}] {'✔' if ok else '✘'} {name}")
+        self._lbl_running.setText(f"集合执行中 {idx}/{total}")
+
+    def _on_worker_finished(self):
+        """子线程结束后恢复按钮（由 finished 信号排队到 UI 线程执行）"""
+        self._btn_send.setEnabled(True)
+        self._btn_run_collection.setEnabled(True)
+        self._lbl_running.setText("")
+
     def _on_result(self, result):
+        self._lbl_running.setText("")
         if isinstance(result, list):
             self._render_collection_results(result)
             return
@@ -895,12 +1069,29 @@ class ApiPanel(QWidget):
 
     def _render_result(self, result: RunResult):
         resp = result.response
-        if resp is not None:
-            self._lbl_status.setText(f"状态: {resp.status} {resp.reason}".strip())
-            self._lbl_status.setStyleSheet(
-                f"font-weight:bold;color:{'#2e7d32' if resp.ok else '#c62828'}")
-            self._lbl_ms.setText(f"耗时: {resp.ms:.0f} ms")
-            self._lbl_size.setText(f"大小: {resp.size} B")
+        if result.kind == "ws":
+            messages = result.ws.get("messages") or []
+            self._set_chip(self._lbl_status,
+                           f"WS {len(messages)} 条" if messages else "连接失败",
+                           T.SUCCESS if messages else T.DANGER)
+            self._set_chip(self._lbl_ms, f"{result.ms:.0f} ms")
+            self._set_chip(self._lbl_size, self._human_size(result.size))
+            pretty = []
+            for msg in messages:
+                try:
+                    pretty.append(json.dumps(json.loads(msg), ensure_ascii=False, indent=2))
+                except Exception:
+                    pretty.append(msg)
+            self._resp_body.setPlainText("\n\n".join(pretty)
+                                         or (result.error or "（无响应）"))
+            self._resp_headers.setPlainText(
+                f"WebSocket 收到 {len(messages)} 条消息"
+                + (f"\n错误: {result.error}" if result.error else ""))
+        elif resp is not None:
+            self._set_chip(self._lbl_status, f"HTTP {resp.status} {resp.reason}".strip(),
+                           T.SUCCESS if resp.ok else T.DANGER)
+            self._set_chip(self._lbl_ms, f"{resp.ms:.0f} ms")
+            self._set_chip(self._lbl_size, self._human_size(resp.size))
             body = resp.text
             data = resp.json()
             if data is not None:
@@ -909,26 +1100,19 @@ class ApiPanel(QWidget):
             self._resp_headers.setPlainText("\n".join(
                 f"{resp.header_names.get(k, k)}: {v}" for k, v in resp.headers.items()))
         else:
-            self._lbl_status.setText("状态: 失败")
-            self._lbl_status.setStyleSheet("font-weight:bold;color:#c62828")
-            self._lbl_ms.setText(f"耗时: {result.ms:.0f} ms")
-            self._lbl_size.setText(f"大小: {result.size} B")
-            messages = result.ws.get("messages") or []
-            pretty = []
-            for msg in messages:
-                try:
-                    pretty.append(json.dumps(json.loads(msg), ensure_ascii=False, indent=2))
-                except Exception:
-                    pretty.append(msg)
-            self._resp_body.setPlainText("\n\n".join(pretty) or "（无响应）")
-            self._resp_headers.setPlainText(f"WebSocket 收到 {len(messages)} 条消息")
+            # HTTP 连接层失败：没有响应对象，直接把原因摊开
+            self._set_chip(self._lbl_status, "请求失败", T.DANGER)
+            self._set_chip(self._lbl_ms, f"{result.ms:.0f} ms")
+            self._set_chip(self._lbl_size, "0 B")
+            self._resp_body.setPlainText(result.error or "请求未成功")
+            self._resp_headers.setPlainText("（无响应头）")
 
         self._resp_asserts.setRowCount(0)
         for a in result.assertions:
             row = self._resp_asserts.rowCount()
             self._resp_asserts.insertRow(row)
             mark = QTableWidgetItem("✔ 通过" if a.passed else "✘ 失败")
-            mark.setForeground(QColor("#2e7d32" if a.passed else "#c62828"))
+            mark.setForeground(QColor("#16a34a" if a.passed else T.DANGER))
             self._resp_asserts.setItem(row, 0, mark)
             self._resp_asserts.setItem(row, 1, QTableWidgetItem(a.expr))
             self._resp_asserts.setItem(row, 2, QTableWidgetItem(a.op))
@@ -937,14 +1121,29 @@ class ApiPanel(QWidget):
                 a.message or f"实际: {a.actual}"))
         total = len(result.assertions)
         passed = sum(1 for a in result.assertions if a.passed)
-        self._lbl_assert.setText(f"断言: {passed}/{total} 通过" if total else "")
+        if not total:
+            self._set_chip(self._lbl_assert, "无断言")
+        else:
+            self._set_chip(self._lbl_assert, f"断言 {passed}/{total}",
+                           T.SUCCESS if passed == total else T.DANGER)
 
         context = dict(self._ctx)
         self._resp_vars.setPlainText(json.dumps(context, ensure_ascii=False,
                                                 indent=2, default=str) or "（无）")
 
+    @staticmethod
+    def _human_size(size: int) -> str:
+        size = int(size or 0)
+        if size < 1024:
+            return f"{size} B"
+        if size < 1024 * 1024:
+            return f"{size / 1024:.1f} KB"
+        return f"{size / 1024 / 1024:.1f} MB"
+
     def _render_collection_results(self, results: List[RunResult]):
         ok = sum(1 for r in results if r.ok)
+        self._set_chip(self._lbl_status, f"集合 {ok}/{len(results)}",
+                       T.SUCCESS if ok == len(results) else T.DANGER)
         self._status.setText(f"集合执行完成：{ok}/{len(results)} 通过")
         summary = ["# 接口集合执行结果", ""]
         for idx, res in enumerate(results, start=1):
@@ -977,11 +1176,9 @@ class ApiPanel(QWidget):
         self._ctx = {}
         self._runner = self._make_runner(self._ctx)
         self._worker = _ApiWorker(self._runner, items, collection=True)
-        self._worker.progress.connect(
-            lambda i, n, name, ok: self._status.setText(
-                f"[{i}/{n}] {'✔' if ok else '✘'} {name}"))
+        self._worker.progress.connect(self._on_progress)
         self._worker.done.connect(self._on_result)
-        self._worker.finished.connect(lambda: self._btn_run_collection.setEnabled(True))
+        self._worker.finished.connect(self._on_worker_finished)
         self._worker.start()
 
     def _selected_collection_requests(self) -> List[Dict[str, Any]]:
@@ -1053,7 +1250,9 @@ class ApiPanel(QWidget):
         params = {k: v for k, v in defn.items()
                   if k in ("method", "url", "headers", "query", "body", "body_type",
                            "auth", "timeout", "verify", "follow_redirects",
-                           "assertions", "extract", "messages", "expect", "env")}
+                           "assertions", "extract", "messages", "expect")}
+        # 记下当前变量环境，用例在「测试用例」页执行时才不会退回默认环境
+        params["env"] = self._env_combo.currentText()
         case = TestCase(name=name.strip(), description="接口测试用例（由接口测试面板生成）",
                         category="接口测试", priority=Priority.P1)
         case.steps = [TestStep(step_type=StepType(step_type_name),

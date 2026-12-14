@@ -155,8 +155,8 @@ def test_send_updates_ui_and_history(panel, server):
     panel._worker.wait(15000)
     _app.processEvents()
 
-    assert "状态: 200" in panel._lbl_status.text()
-    assert panel._lbl_assert.text().endswith("通过")
+    assert panel._lbl_status.text() == "HTTP 200 OK"
+    assert panel._lbl_assert.text() == "断言 2/2"
     assert "abc123" in panel._resp_body.toPlainText()
     assert panel._ctx.get("tk") == "abc123"
     assert "abc123" in panel._resp_vars.toPlainText()
@@ -202,6 +202,56 @@ def test_apply_curl_loads_editor(panel, monkeypatch):
     assert bad is None or bad.get("url", "") == ""
 
 
+def test_tree_search_filter(panel):
+    for cid_name, req_name in (("媒体中心", "搜索歌曲"), ("车辆中心", "查询内存")):
+        cid = panel._store.create_collection(cid_name)
+        _fill(panel, name=req_name)
+        panel._current["collection_id"] = cid
+        panel._save_request()
+    panel._load_tree()
+    assert all(not panel._tree.topLevelItem(i).isHidden()
+               for i in range(panel._tree.topLevelItemCount()))
+    panel._search.setText("内存")
+    visible = [panel._tree.topLevelItem(i).text(0)
+               for i in range(panel._tree.topLevelItemCount())
+               if not panel._tree.topLevelItem(i).isHidden()]
+    assert visible == ["车辆中心"]
+    panel._search.setText("")
+    assert all(not panel._tree.topLevelItem(i).isHidden()
+               for i in range(panel._tree.topLevelItemCount()))
+
+
+def test_human_size():
+    from ui.panels.api_panel import ApiPanel as P
+
+    assert P._human_size(512) == "512 B"
+    assert P._human_size(2048) == "2.0 KB"
+    assert P._human_size(3 * 1024 * 1024) == "3.0 MB"
+
+
+def test_http_connection_error_renders_as_http(panel):
+    """连接失败的 HTTP 请求不能被当成 WebSocket 结果渲染"""
+    from core.api.runner import RunResult
+
+    res = RunResult(name="不可达", kind="http", request={"url": "http://127.0.0.1:1/x"},
+                    error="无法连接 127.0.0.1:1", ok=False)
+    panel._render_result(res)
+    assert panel._lbl_status.text() == "请求失败"
+    assert "无法连接" in panel._resp_body.toPlainText()
+    assert panel._resp_headers.toPlainText() == "（无响应头）"
+
+
+def test_ws_failure_renders_as_ws(panel):
+    from core.api.runner import RunResult
+
+    res = RunResult(name="推送", kind="ws", request={"url": "ws://x"},
+                    ws={"messages": [], "error": "握手失败 HTTP 404", "ms": 12.0},
+                    error="握手失败 HTTP 404", ok=False)
+    panel._render_result(res)
+    assert panel._lbl_status.text() == "连接失败"
+    assert "握手失败" in panel._resp_body.toPlainText()
+
+
 def test_env_dialog_edits_variables(panel, monkeypatch):
     from ui.panels import api_panel as mod
 
@@ -216,3 +266,53 @@ def test_env_dialog_edits_variables(panel, monkeypatch):
     assert env["variables"]["host"] == "9.9.9.9"
     dlg._set_default()
     assert panel._store.default_environment()["id"] == eid
+
+
+def test_save_as_case_records_environment(panel, monkeypatch):
+    """用例里要带上当前变量环境，否则执行时会退回默认环境、变量对不上"""
+    from ui.panels import api_panel as mod
+
+    panel._store.create_environment("车机台架", {"host": "10.0.0.9"})
+    panel._load_envs()
+    idx = next(i for i in range(panel._env_combo.count())
+               if panel._env_combo.itemText(i) == "车机台架")
+    panel._env_combo.setCurrentIndex(idx)
+    monkeypatch.setattr(mod.QInputDialog, "getText",
+                        staticmethod(lambda *a, **k: ("环境用例", True)))
+    monkeypatch.setattr(QMessageBox, "information", staticmethod(lambda *a, **k: None))
+    _fill(panel, url="http://{{host}}/api/x")
+    panel._save_as_case()
+    case = panel._db.list_cases(category="接口测试")[0]
+    assert case.steps[0].params["env"] == "车机台架"
+
+
+def test_load_defn_resets_loading_flag(panel):
+    """坏定义（timeout 不是数字）不能让 _loading 永久卡在 True"""
+    panel._load_defn({"name": "坏", "url": "http://a", "timeout": "abc"})
+    assert panel._loading is False
+    # 复位后协议切换的断言清理逻辑仍然生效
+    panel._kind_combo.setCurrentIndex(1)
+    panel._kind_combo.setCurrentIndex(0)
+    kinds = [panel._value(panel._asserts, r, 0) for r in range(panel._asserts.rowCount())]
+    assert "ws" not in kinds
+
+
+def test_selecting_collection_redirects_save_target(panel):
+    cid = panel._store.create_collection("网关")
+    panel._load_tree()
+    for i in range(panel._tree.topLevelItemCount()):
+        if panel._tree.topLevelItem(i).text(0) == "网关":
+            panel._tree.setCurrentItem(panel._tree.topLevelItem(i))
+            break
+    panel._new_request()
+    panel._name_input.setText("落在网关下")
+    panel._url_input.setText("http://a/b")
+    panel._save_request()
+    assert [r["name"] for r in panel._store.list_requests(cid)] == ["落在网关下"]
+
+
+def test_worker_finished_reenables_buttons(panel):
+    panel._btn_send.setEnabled(False)
+    panel._btn_run_collection.setEnabled(False)
+    panel._on_worker_finished()
+    assert panel._btn_send.isEnabled() and panel._btn_run_collection.isEnabled()

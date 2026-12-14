@@ -145,25 +145,29 @@ def apply_extractors(specs: Any, response, body_obj: Any = None) -> Dict[str, An
             continue
         source = str(spec.get("from") or "json").lower()
 
-        if source == "status":
-            out[name] = getattr(response, "status", None)
-        elif source == "time":
-            out[name] = round(getattr(response, "ms", 0.0) or 0.0, 1)
-        elif source == "size":
-            out[name] = getattr(response, "size", 0)
-        elif source == "body":
-            out[name] = getattr(response, "text", "")
-        elif source == "header":
-            out[name] = response.header(str(spec.get("name") or spec.get("path") or "")) \
-                if hasattr(response, "header") else None
-        elif source == "regex":
-            text = str(spec.get("source") or getattr(response, "text", ""))
-            m = re.search(str(spec.get("pattern") or ""), text)
-            if m:
-                out[name] = m.group(int(spec.get("group", 0)))
-        else:   # json（默认）
-            found, value = json_path(body_obj, spec.get("path", ""))
-            if found:
-                out[name] = value
+        try:
+            if source == "status":
+                out[name] = getattr(response, "status", None)
+            elif source == "time":
+                out[name] = round(getattr(response, "ms", 0.0) or 0.0, 1)
+            elif source == "size":
+                out[name] = getattr(response, "size", 0)
+            elif source == "body":
+                out[name] = getattr(response, "text", "")
+            elif source == "header":
+                out[name] = response.header(str(spec.get("name") or spec.get("path") or "")) \
+                    if hasattr(response, "header") else None
+            elif source == "regex":
+                text = str(spec.get("source") or getattr(response, "text", ""))
+                m = re.search(str(spec.get("pattern") or ""), text)
+                if m:
+                    out[name] = m.group(int(spec.get("group", 0)))
+            else:   # json（默认）
+                found, value = json_path(body_obj, spec.get("path", ""))
+                if found:
+                    out[name] = value
+        except Exception:
+            # 正则写错、分组号越界等只丢这个变量，不让整条用例崩掉
+            continue
 
     return {k: v for k, v in out.items() if v is not None}

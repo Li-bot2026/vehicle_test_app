@@ -12,6 +12,7 @@
 线程说明：每次操作独立开关连接，避免执行线程与 UI 线程共用 cursor。
 """
 
+import contextlib
 import json
 import sqlite3
 import time
@@ -119,10 +120,20 @@ class ApiStore:
                      time.time()),
                 )
 
-    def _conn(self) -> sqlite3.Connection:
+    @contextlib.contextmanager
+    def _conn(self):
+        """
+        事务 + 关闭都要管：sqlite3 的 `with conn:` 只提交不关闭（Windows 上会占住
+        文件句柄），而 contextlib.closing 只关闭不提交（写入全被回滚），
+        所以自己包一层，调用方仍统一用 `with self._conn() as conn:`。
+        """
         conn = sqlite3.connect(self.db_path, timeout=5.0)
         conn.row_factory = sqlite3.Row
-        return conn
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def _migrate(self, conn: sqlite3.Connection) -> None:
         """给已存在的旧库补列（CREATE TABLE IF NOT EXISTS 不会变更结构）"""
@@ -156,16 +167,21 @@ class ApiStore:
                          (name, time.time(), cid))
 
     def delete_collection(self, cid: str) -> None:
-        """删除集合并级联删除子集合与其中的请求"""
+        """删除集合，并级联删除全部后代集合（不止一层）及其请求与历史"""
         with self._conn() as conn:
-            child_ids = [r["id"] for r in conn.execute(
-                "SELECT id FROM api_collections WHERE parent_id=?", (cid,)).fetchall()]
-            ids = [cid] + child_ids
-            for child in child_ids:
-                conn.execute("DELETE FROM api_requests WHERE collection_id=?", (child,))
-            conn.execute("DELETE FROM api_requests WHERE collection_id=?", (cid,))
+            ids = [r["id"] for r in conn.execute(
+                "WITH RECURSIVE tree(id) AS ("
+                "  SELECT id FROM api_collections WHERE id=?"
+                "  UNION ALL"
+                "  SELECT c.id FROM api_collections c JOIN tree t ON c.parent_id=t.id)"
+                " SELECT id FROM tree", (cid,)).fetchall()] or [cid]
+            marks = ",".join("?" * len(ids))
             conn.execute(
-                f"DELETE FROM api_collections WHERE id IN ({','.join('?' * len(ids))})", ids)
+                f"DELETE FROM api_history WHERE request_id IN"
+                f" (SELECT id FROM api_requests WHERE collection_id IN ({marks}))", ids)
+            conn.execute(
+                f"DELETE FROM api_requests WHERE collection_id IN ({marks})", ids)
+            conn.execute(f"DELETE FROM api_collections WHERE id IN ({marks})", ids)
 
     # ---------- 请求 ----------
 
@@ -338,13 +354,16 @@ class ApiStore:
                 str(record.get("summary") or "")[:500],
                 json.dumps(record.get("assertions") or [], ensure_ascii=False)[:20000],
             ))
-            conn.execute("""
-                DELETE FROM api_history WHERE request_id IN (
-                    SELECT request_id FROM api_history GROUP BY request_id
-                    HAVING COUNT(*) > 200)
-                  AND id NOT IN (
-                    SELECT id FROM api_history ORDER BY ts DESC LIMIT 200)
-            """)
+            # 逐请求保留最近 200 条（全局 LIMIT 会把老请求的历史整体删光）
+            rid = record.get("request_id", "")
+            if rid:
+                conn.execute(
+                    "DELETE FROM api_history WHERE request_id=? AND id NOT IN"
+                    " (SELECT id FROM api_history WHERE request_id=?"
+                    "  ORDER BY ts DESC LIMIT 200)", (rid, rid))
+            # 总量兜底，避免长期堆积
+            conn.execute("DELETE FROM api_history WHERE id NOT IN"
+                         " (SELECT id FROM api_history ORDER BY ts DESC LIMIT 5000)")
 
     def list_history(self, request_id: Optional[str] = None,
                      limit: int = 100) -> List[Dict[str, Any]]:

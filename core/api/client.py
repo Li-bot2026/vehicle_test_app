@@ -44,6 +44,7 @@ class HttpResponse:
     headers: Dict[str, str] = field(default_factory=dict)   # key 已小写
     header_names: Dict[str, str] = field(default_factory=dict)  # 小写 → 原始大小写
     body: bytes = b""
+    total: int = 0            # 响应体真实字节数（body 只保留前 MAX_BODY_ECHO）
     ms: float = 0.0
     url: str = ""
     method: str = "GET"
@@ -51,7 +52,7 @@ class HttpResponse:
 
     @property
     def size(self) -> int:
-        return len(self.body)
+        return self.total or len(self.body)
 
     @property
     def text(self) -> str:
@@ -156,12 +157,30 @@ def _build_headers(headers: Optional[Dict[str, Any]], auth: Optional[Dict[str, A
     return out
 
 
+def _read_body(f) -> Tuple[bytes, int]:
+    """
+    只保留前 MAX_BODY_ECHO 字节用于展示，但把剩余字节读完并计数，
+    否则 size 断言会把 5MB 的响应算成 200KB 而误判通过。
+    """
+    keep = f.read(MAX_BODY_ECHO + 1) or b""
+    total = len(keep)
+    while True:
+        try:
+            chunk = f.read(65536)
+        except Exception:
+            break
+        if not chunk:
+            break
+        total += len(chunk)
+    return keep[:MAX_BODY_ECHO], total
+
+
 def _response_from_error(exc: urllib.error.HTTPError) -> HttpResponse:
     """4xx/5xx/3xx 也是有效响应：读出状态码、响应头与响应体"""
     try:
-        raw = exc.read(MAX_BODY_ECHO + 1) or b""
+        raw, total = _read_body(exc)
     except Exception:
-        raw = b""
+        raw, total = b"", 0
     headers, names = {}, {}
     try:
         for key, value in (exc.headers.items() if exc.headers else []):
@@ -175,6 +194,7 @@ def _response_from_error(exc: urllib.error.HTTPError) -> HttpResponse:
         headers=headers,
         header_names=names,
         body=raw[:MAX_BODY_ECHO],
+        total=total,
     )
 
 
@@ -217,7 +237,7 @@ def http_request(method: str, url: str, headers: Optional[Dict[str, Any]] = None
     start = time.perf_counter()
     try:
         with opener.open(req, timeout=float(timeout or DEFAULT_TIMEOUT)) as resp:
-            raw = resp.read(MAX_BODY_ECHO + 1) or b""
+            raw, total = _read_body(resp)
             headers_out, names = {}, {}
             for key, value in resp.headers.items():
                 headers_out[key.lower()] = value
@@ -243,6 +263,7 @@ def http_request(method: str, url: str, headers: Optional[Dict[str, Any]] = None
     return HttpResponse(
         status=status, reason=reason, headers=headers_out, header_names=names,
         body=raw[:MAX_BODY_ECHO],
+        total=total,
         ms=(time.perf_counter() - start) * 1000.0,
         url=final_url, method=method,
     )
@@ -328,7 +349,8 @@ def parse_curl(text: str) -> Dict[str, Any]:
         defn["body"] = "&".join(data_chunks)
         ctype = next((v for k, v in defn["headers"].items()
                       if k.lower() == "content-type"), "")
-        if "json" in ctype.lower() or str(defn["body"]).lstrip() in ("{", "["):
+        stripped = str(defn["body"]).lstrip()
+        if "json" in ctype.lower() or stripped.startswith(("{", "[")):
             defn["body_type"] = "json"
         else:
             defn["body_type"] = "form" if "=" in str(defn["body"]) else "raw"
