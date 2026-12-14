@@ -170,7 +170,7 @@ class MainWindow(QMainWindow):
         self._tabs.addTab(self._knowledge_panel, "📚 知识库")
         self._can_monitor_panel = CANMonitorPanel()
         self._tabs.addTab(self._can_monitor_panel, "🔌 CAN 监控")
-        self._monkey_panel = MonkeyPanel()
+        self._monkey_panel = MonkeyPanel(db=self._db)
         self._tabs.addTab(self._monkey_panel, "🐒 Monkey")
         self._logcat_panel = LogcatPanel(ai_client=self._ai.client)
         self._tabs.addTab(self._logcat_panel, "📜 Logcat")
@@ -193,6 +193,8 @@ class MainWindow(QMainWindow):
         self._tabs.setTabToolTip(9, "接口测试")
         # 各面板的下拉框（尤其是可编辑的）popup 需要显式上色，否则黑底看不清
         style_combo_popups(self._tabs)
+        # Monkey 跑完可以直接跳到测试报告页定位那条执行记录
+        self._monkey_panel.report_requested.connect(self._on_show_record)
 
         splitter.addWidget(self._tabs)
         splitter.setStretchFactor(0, 0)
@@ -437,6 +439,14 @@ class MainWindow(QMainWindow):
         """生成标准 Allure 报告并在浏览器打开本机链接"""
         self._tabs.setCurrentWidget(self._report_panel)
         self._report_panel.open_allure_report()
+
+    def _on_show_record(self, record_id: int):
+        """切到测试报告页并选中指定执行记录"""
+        self._tabs.setCurrentWidget(self._report_panel)
+        if self._report_panel.focus_record(record_id):
+            self._status_label.setText(f"已定位执行记录 #{record_id}")
+        else:
+            self._status_label.setText(f"执行记录 #{record_id} 已不在列表中")
 
     def _on_run_all(self):
         suite = self._test_panel.get_current_suite()

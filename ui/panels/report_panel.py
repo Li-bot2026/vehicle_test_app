@@ -184,6 +184,21 @@ class ReportPanel(QWidget):
         self._lbl_allure_link.setStyleSheet(f"color: {T.PRIMARY};")
         layout.addWidget(self._lbl_allure_link)
 
+    def focus_record(self, record_id: int) -> bool:
+        """刷新并定位到指定执行记录（Monkey 等外部面板「查看报告」跳转用）"""
+        self.refresh()
+        target = int(record_id)
+        for row in range(self._history_table.rowCount()):
+            item = self._history_table.item(row, 0)
+            if not item:
+                continue
+            if int(item.data(Qt.ItemDataRole.UserRole) or 0) == target:
+                self._history_table.selectRow(row)
+                self._history_table.scrollToItem(item)
+                self._show_detail(row)
+                return True
+        return False
+
     # ---------- 数据刷新 ----------
 
     def refresh(self):
@@ -334,13 +349,22 @@ class ReportPanel(QWidget):
             return
         record = self._records[row]
         details = self._db.get_execution_details(record.get("record_id", 0))
+        # 详情表只存 case_id，报告里光秃秃的 ID 没人看得懂，从套件快照里补名称
+        names = {}
+        try:
+            for c in json.loads(record.get("record_data", "{}")).get("test_cases", []):
+                names[c.get("case_id")] = c.get("name") or c.get("case_id")
+        except Exception:
+            pass
         text = f"执行记录 #{record.get('record_id', '')}\n"
         text += f"环境: {record.get('environment', '')}\n"
         text += f"操作人: {record.get('operator', '')}\n"
         text += f"耗时: {record.get('total_duration', 0):.1f}s\n\n"
         text += "--- 用例详情 ---\n"
         for d in details:
-            text += f"[{d.get('status', '')}] {d.get('case_id', '')} "
+            cid = d.get("case_id", "")
+            label = names.get(cid) or cid
+            text += f"[{d.get('status', '')}] {label} "
             text += f"({d.get('duration', 0):.2f}s)\n"
             if d.get("error_message"):
                 text += f"  错误: {d['error_message']}\n"

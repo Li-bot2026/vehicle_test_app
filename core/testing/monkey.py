@@ -65,6 +65,10 @@ class MonkeyStats:
     anrs: int = 0
     duration: float = 0.0
     event_counts: Dict[str, int] = field(default_factory=dict)
+    # 报告需要「哪条日志触发了 Crash」，只留数字没法定位；每类最多留 50 条
+    crash_details: List[str] = field(default_factory=list)
+    anr_details: List[str] = field(default_factory=list)
+    stop_reason: str = ""            # completed / events / crash / anr / manual
 
     @property
     def success_rate(self) -> float:
@@ -77,6 +81,19 @@ class MonkeyStats:
         if self.duration <= 0:
             return 0.0
         return self.total_actions / self.duration
+
+    def add_crash(self, line: str):
+        self.crashes += 1
+        if len(self.crash_details) < _DETAIL_LIMIT:
+            self.crash_details.append(line)
+
+    def add_anr(self, line: str):
+        self.anrs += 1
+        if len(self.anr_details) < _DETAIL_LIMIT:
+            self.anr_details.append(line)
+
+
+_DETAIL_LIMIT = 50
 
 
 # 系统键池（BACK/HOME/MENU/音量+/音量-，参考官方 Monkey syskeys 类别）
@@ -98,11 +115,13 @@ class MonkeyTester:
         self.on_stats: Optional[Callable[[MonkeyStats], None]] = None
         self._adb = None
         self._stop_flag = threading.Event()
+        self._manual_stop = False      # 用户手动停止（区别于跑满/异常中断）
         self._pause_flag = threading.Event()  # set = 暂停
         self._rng = random.Random(config.seed or None)
         self._packages: List[str] = []
         self._launch_activity: str = ""
         self._last_log_ts: str = ""
+        self.start_ts: float = 0.0       # 真实开始时刻（日志/报告用）
 
     def set_adb_device(self, device):
         self._adb = device
@@ -110,6 +129,7 @@ class MonkeyTester:
     # ---------- 控制 ----------
 
     def stop(self):
+        self._manual_stop = True
         self._stop_flag.set()
 
     def pause(self):
@@ -143,6 +163,7 @@ class MonkeyTester:
             self._baseline_logcat()
 
         start = time.monotonic()
+        self.start_ts = time.time()
         active = 0.0
         last_tick = start
         last_stats_emit = 0.0
@@ -159,6 +180,7 @@ class MonkeyTester:
             last_tick = now
             self.stats.duration = active
             if active >= cfg.duration:
+                self.stats.stop_reason = "completed"
                 break
 
             # 暂停/停止响应间隔
@@ -180,6 +202,7 @@ class MonkeyTester:
 
             # 事件数上限（官方 Monkey 的 COUNT 语义）
             if cfg.max_events > 0 and self.stats.total_actions >= cfg.max_events:
+                self.stats.stop_reason = "events"
                 break
 
             # 目标应用约束：每 10 个事件检查一次是否离开目标应用
@@ -198,6 +221,9 @@ class MonkeyTester:
                     self.on_stats(self.stats)
 
         self.stats.duration = active
+        if self._manual_stop or not self.stats.stop_reason:
+            # 时长/事件数都没跑满，就是被停止按钮或异常中断结束的
+            self.stats.stop_reason = "manual"
         if self.on_stats:
             self.on_stats(self.stats)
         return self.stats
@@ -324,17 +350,19 @@ class MonkeyTester:
                 continue
             self._last_log_ts = m.group(1)
             if _CRASH_RE.search(line):
-                self.stats.crashes += 1
+                self.stats.add_crash(line[:300])
                 logger.warning(f"Monkey 检测到 Crash: {line[:120]}")
                 if self.on_action:
                     self.on_action(MonkeyAction(ActionType.KEY, f"[CRASH] {line[:100]}", False))
                 if self.config.stop_on_crash:
+                    self.stats.stop_reason = "crash"
                     stop = True
             elif _ANR_RE.search(line):
-                self.stats.anrs += 1
+                self.stats.add_anr(line[:300])
                 logger.warning(f"Monkey 检测到 ANR: {line[:120]}")
                 if self.on_action:
                     self.on_action(MonkeyAction(ActionType.KEY, f"[ANR] {line[:100]}", False))
                 if self.config.stop_on_anr:
+                    self.stats.stop_reason = self.stats.stop_reason or "anr"
                     stop = True
         return stop
